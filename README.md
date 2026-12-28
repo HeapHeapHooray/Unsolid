@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/Unsolid_logo.png" alt="Unsolid Logo" width="120" />
+  <img src="./assets/Unsolid_logo.png" alt="Unsolid Logo" width="260" />
 </p>
 
 <h1 align="center">Unsolid</h1>
