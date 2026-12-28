@@ -376,10 +376,27 @@ export function createBlockerPart(data, ctx) {
   bodies.push(createStaticBox(physics, data, { lx: 0, ly: 0.025, lz: 0, sx: 2.3, sy: 0.05, sz: 2.1 }));
 
   // Main track dominoes: Entry (-0.6), Bridge (0.0), Exit (+0.6)
-  const entryMesh = createDominoMesh({ color: '#faf6ee', accentColor: '#5c4330' });
-  const bridgeMesh = createDominoMesh({ color: '#fff3e8', accentColor: '#bd3f3b' });
-  const exitMesh = createDominoMesh({ color: '#faf6ee', accentColor: '#5c4330' });
-  const triggerMesh = createDominoMesh({ color: '#d44c47', accentColor: '#2c1816' });
+  const resettable = Boolean(data.props?.resettable);
+  const entryMesh = createDominoMesh({
+    color: resettable ? '#e5b95c' : '#faf6ee',
+    accentColor: resettable ? '#3a2c1c' : '#5c4330',
+    metalness: resettable ? 0.42 : 0.06,
+  });
+  const bridgeMesh = createDominoMesh({
+    color: resettable ? '#e8c474' : '#fff3e8',
+    accentColor: '#bd3f3b',
+    metalness: resettable ? 0.42 : 0.06,
+  });
+  const exitMesh = createDominoMesh({
+    color: resettable ? '#e5b95c' : '#faf6ee',
+    accentColor: resettable ? '#3a2c1c' : '#5c4330',
+    metalness: resettable ? 0.42 : 0.06,
+  });
+  const triggerMesh = createDominoMesh({
+    color: '#d44c47',
+    accentColor: resettable ? '#e5b95c' : '#2c1816',
+    metalness: resettable ? 0.28 : 0.06,
+  });
   root.add(entryMesh, bridgeMesh, exitMesh, triggerMesh);
 
   const entryPos = localToWorldPos(data, 0, 0.05 + DOMINO_H / 2, -0.60);
@@ -427,6 +444,8 @@ export function createBlockerPart(data, ctx) {
 
   let inhibited = false;
   let armAnim = 0;
+  let anyActive = false;
+  let idleTimer = 0;
 
   return {
     id: data.id,
@@ -435,9 +454,12 @@ export function createBlockerPart(data, ctx) {
     root,
     bodies,
     stepPhysics(dt, _simTime, opts) {
+      let newlyActive = false;
       // Trigger inhibition IMMEDIATELY when crimson STOP tile is struck — before anything can bump bridge/exit!
       if (!inhibited && !triggerGuard.armed) {
         inhibited = true;
+        anyActive = true;
+        newlyActive = true;
         audio?.playLatchClick(0);
 
         // Sweep the center bridge tile cleanly laterally (+X, away from exit/bell) without colliding into exitBody
@@ -456,19 +478,39 @@ export function createBlockerPart(data, ctx) {
           t.guard.lockIfArmed();
           continue;
         }
+        anyActive = true;
         if (opts?.preserveEnergy && !(inhibited && t.body === bridgeBody)) {
           applyKineticPreservation(t.body, 7.8);
         }
         if (!t.toppled && getBodyUpDot(t.body) < 0.84) {
           t.toppled = true;
+          newlyActive = true;
           t.glow = 1.0;
           audio?.playDominoClack(0.7, 0.95);
           callbacks?.onDominoToppled?.(data.id);
         }
       }
 
+      // Resettable / Hinged NOT gate: re-open guard arm & re-arm all 4 tiles after wave clears!
+      if (resettable && anyActive) {
+        idleTimer = newlyActive ? 0 : idleTimer + dt;
+        if (idleTimer > 0.95) {
+          inhibited = false;
+          anyActive = false;
+          idleTimer = 0;
+          barrierBody.position.set(openPos.x, openPos.y, openPos.z);
+          bridgeBody.collisionResponse = true;
+          for (const t of tracked) {
+            t.guard.rearm();
+            t.toppled = false;
+          }
+        }
+      }
+
       if (inhibited && armAnim < 1) {
         armAnim = Math.min(1, armAnim + dt * 9.5);
+      } else if (!inhibited && armAnim > 0) {
+        armAnim = Math.max(0, armAnim - dt * 6.5);
       }
     },
     postPhysics() {
@@ -538,8 +580,8 @@ export function createAndGatePart(data, ctx) {
   hammerHead.position.set(0, -0.68, 0);
   hammerHead.castShadow = true;
   hammerPivot.add(hammerArm, hammerHead);
-  // Cocked backward (-1.05 rad around X), waiting for both pins!
-  hammerPivot.rotation.x = -1.05;
+  // Cocked backward (+1.05 rad around +X swings hanging hammer head to -Z), waiting for both pins!
+  hammerPivot.rotation.x = 1.05;
   base.add(hammerPivot);
 
   // Badges
@@ -556,10 +598,23 @@ export function createAndGatePart(data, ctx) {
   const bodies = [];
   bodies.push(createStaticBox(physics, data, { lx: 0, ly: 0.025, lz: 0, sx: 2.3, sy: 0.05, sz: 2.2 }));
 
-  // Input dominoes A & B + Output domino
-  const meshA = createDominoMesh({ color: '#e6eff8', accentColor: '#34639c' });
-  const meshB = createDominoMesh({ color: '#e6eff8', accentColor: '#34639c' });
-  const meshOut = createDominoMesh({ color: '#faf6ee', accentColor: '#cf9b3c' });
+  // Input dominoes A & B + Output domino (brass styling when hinged/resettable!)
+  const resettable = Boolean(data.props?.resettable);
+  const meshA = createDominoMesh({
+    color: resettable ? '#e5b95c' : '#e6eff8',
+    accentColor: '#34639c',
+    metalness: resettable ? 0.42 : 0.06,
+  });
+  const meshB = createDominoMesh({
+    color: resettable ? '#e5b95c' : '#e6eff8',
+    accentColor: '#34639c',
+    metalness: resettable ? 0.42 : 0.06,
+  });
+  const meshOut = createDominoMesh({
+    color: resettable ? '#e5b95c' : '#faf6ee',
+    accentColor: resettable ? '#3a2c1c' : '#cf9b3c',
+    metalness: resettable ? 0.42 : 0.06,
+  });
   root.add(meshA, meshB, meshOut);
 
   const posA = localToWorldPos(data, -0.62, 0.05 + DOMINO_H / 2, -0.58);
@@ -589,8 +644,9 @@ export function createAndGatePart(data, ctx) {
   let pinA = false;
   let pinB = false;
   let fired = false;
-  let hammerAngle = -1.05;
+  let hammerAngle = 1.05; // +1.05 = cocked back (-Z), -0.42 = swung forward (+Z) striking output!
   let hammerStruck = false;
+  let resetTimer = 0;
 
   return {
     id: data.id,
@@ -626,22 +682,39 @@ export function createAndGatePart(data, ctx) {
 
       if (pinA && pinB && !fired) {
         fired = true;
+        resetTimer = 0;
       }
 
       if (fired) {
-        if (hammerAngle < 0.42) {
-          hammerAngle = Math.min(0.42, hammerAngle + dt * 11.5);
-          if (!hammerStruck && hammerAngle >= 0.08) {
+        if (hammerAngle > -0.42) {
+          hammerAngle = Math.max(-0.42, hammerAngle - dt * 11.5);
+          if (!hammerStruck && hammerAngle <= -0.08) {
             hammerStruck = true;
             audio?.playDominoClack(0.95, 0.85);
             // Explicitly unarm & strike the output domino forward along local +Z!
             const fwd = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 0, 0, 1);
             guardOut.unarm(fwd.x, fwd.z, 3.2);
           }
+        } else if (resettable) {
+          resetTimer += dt;
+          if (resetTimer > 0.95) {
+            pinA = false;
+            pinB = false;
+            fired = false;
+            hammerStruck = false;
+            resetTimer = 0;
+            for (const t of tracked) {
+              t.guard.rearm();
+              t.toppled = false;
+            }
+          }
         }
       } else if (pinA || pinB) {
         // Half-cocked anticipation tilt when 1 of 2 keys is engaged
-        hammerAngle += (-0.82 - hammerAngle) * Math.min(1, dt * 10);
+        hammerAngle += (0.78 - hammerAngle) * Math.min(1, dt * 10);
+      } else if (hammerAngle < 1.05) {
+        // Smoothly re-cock hammer back upright after a resettable fire!
+        hammerAngle = Math.min(1.05, hammerAngle + dt * 5.5);
       }
     },
     postPhysics() {

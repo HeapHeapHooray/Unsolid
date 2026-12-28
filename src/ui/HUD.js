@@ -1,4 +1,4 @@
-import { PART_DEFINITIONS } from '../parts/PartRegistry.js';
+import { PART_DEFINITIONS, getPartDef } from '../parts/PartRegistry.js';
 import { CAMPAIGN_LEVELS } from '../campaign/levels.js';
 import { SHOWCASE_BLUEPRINTS } from '../campaign/blueprints.js';
 import { serializeBlueprint, deserializeBlueprint } from '../editor/Serializer.js';
@@ -59,7 +59,17 @@ export class HUD {
       btnDeleteMode: document.getElementById('btn-delete-mode'),
       btnToolPlace: document.getElementById('btn-tool-place'),
       btnToolBrush: document.getElementById('btn-tool-brush'),
+      btnToolSelect: document.getElementById('btn-tool-select'),
+      btnSnapGrid: document.getElementById('btn-snap-grid'),
+      btnSnapFree: document.getElementById('btn-snap-free'),
       partList: document.getElementById('part-list'),
+
+      partInspector: document.getElementById('part-inspector'),
+      inspTitle: document.getElementById('insp-title'),
+      inspBody: document.getElementById('insp-body'),
+      btnInspClose: document.getElementById('btn-insp-close'),
+      btnInspRotate: document.getElementById('btn-insp-rotate'),
+      btnInspDelete: document.getElementById('btn-insp-delete'),
 
       campaignView: document.getElementById('campaign-view'),
       sandboxView: document.getElementById('sandbox-view'),
@@ -148,6 +158,20 @@ export class HUD {
     });
     this.el.btnToolPlace.addEventListener('click', () => this.editor.setTool('place'));
     this.el.btnToolBrush.addEventListener('click', () => this.editor.setTool('brush'));
+    this.el.btnToolSelect.addEventListener('click', () => this.editor.setTool('select'));
+    this.el.btnSnapGrid.addEventListener('click', () => {
+      this.editor.setSnapToGrid(true);
+      this.showToast('Grid Snap enabled');
+    });
+    this.el.btnSnapFree.addEventListener('click', () => {
+      this.editor.setSnapToGrid(false);
+      this.showToast('Free Mode enabled');
+    });
+
+    // Inspector buttons
+    this.el.btnInspClose.addEventListener('click', () => this.editor.selectPart(null));
+    this.el.btnInspRotate.addEventListener('click', () => this.editor.rotateSelectedPart(Math.PI / 4));
+    this.el.btnInspDelete.addEventListener('click', () => this.editor.deleteSelectedPart());
 
     // Campaign buttons
     this.el.btnLevelSelect.addEventListener('click', () => this._openLevelModal());
@@ -227,6 +251,7 @@ export class HUD {
     // Callbacks from runner & editor
     this.runner.onMetricsChange = (m) => this._updateMetrics(m);
     this.editor.onStateChange = () => this._syncEditorUI();
+    this.editor.onSelectionChange = (part) => this._renderInspector(part);
     this.editor.onNotify = (msg) => this.showToast(msg);
 
     // Keyboard shortcuts
@@ -257,9 +282,19 @@ export class HUD {
         e.preventDefault();
         this._resetMachine();
         break;
+      case 'delete':
+        e.preventDefault();
+        if (this.editor.selectedPartId) {
+          this.editor.deleteSelectedPart();
+        } else {
+          this.editor.setTool(this.editor.tool === 'erase' ? 'place' : 'erase');
+          this.showToast(this.editor.tool === 'erase' ? 'Erase tool active (click or drag over parts)' : 'Place tool active');
+        }
+        break;
       case 'escape':
         this.el.levelModal.classList.add('hidden');
         this.el.jsonModal.classList.add('hidden');
+        this.editor.selectPart(null);
         if (this.editor.tool === 'erase') this.editor.setTool('place');
         break;
       case 'r':
@@ -267,6 +302,14 @@ export class HUD {
         break;
       case 'b':
         this.editor.setTool(this.editor.tool === 'brush' ? 'place' : 'brush');
+        break;
+      case 'g': {
+        const snapped = this.editor.toggleSnapToGrid();
+        this.showToast(snapped ? 'Grid Snap enabled' : 'Free Mode enabled');
+        break;
+      }
+      case 'v':
+        this.editor.setTool(this.editor.tool === 'select' ? 'place' : 'select');
         break;
       case 'x':
         this.editor.setTool(this.editor.tool === 'erase' ? 'place' : 'erase');
@@ -553,10 +596,163 @@ export class HUD {
     });
   }
 
+  _renderInspector(part) {
+    if (!part) {
+      this.el.partInspector.classList.add('hidden');
+      return;
+    }
+
+    const def = getPartDef(part.type);
+    this.el.inspTitle.textContent = `${def?.name || part.type}${part.locked ? ' (Fixed)' : ''}`;
+    const body = this.el.inspBody;
+    body.innerHTML = '';
+
+    const props = part.props || {};
+    const isPusher = part.type === 'pusher' || part.type === 'clock_pusher';
+
+    if (isPusher) {
+      const isActive = props.active !== false;
+      const isClock = (props.repeatInterval ?? (part.type === 'clock_pusher' ? 3.5 : 0)) > 0;
+      const repeatVal = props.repeatInterval ?? (part.type === 'clock_pusher' ? 3.5 : 0);
+      const delayVal = props.delay ?? 0.25;
+      const labelVal = props.label ?? (part.type === 'clock_pusher' ? 'CLK' : 'IN');
+
+      // Active ON/OFF toggle (works on ALL pushers, including campaign inputs for manual Play testing!)
+      const rowActive = document.createElement('div');
+      rowActive.className = 'insp-row';
+      rowActive.innerHTML = `<span>State</span>`;
+      const btnActive = document.createElement('button');
+      btnActive.className = `insp-toggle ${isActive ? 'on' : 'off'}`;
+      btnActive.textContent = isActive ? 'ACTIVE · ON (1)' : 'INACTIVE · OFF (0)';
+      btnActive.addEventListener('click', () => {
+        const next = !isActive;
+        this.editor.updatePartProps(part.id, { active: next }, { allowWhenLocked: true });
+        this.audio.playLatchClick(next ? 1 : 0);
+      });
+      rowActive.appendChild(btnActive);
+      body.appendChild(rowActive);
+
+      if (!part.locked) {
+        // Periodic Clock toggle
+        const rowClock = document.createElement('div');
+        rowClock.className = 'insp-row';
+        rowClock.innerHTML = `<span>Mode</span>`;
+        const btnClock = document.createElement('button');
+        btnClock.className = `insp-toggle ${isClock ? 'on' : ''}`;
+        btnClock.textContent = isClock ? 'Periodic CLK' : 'One-Shot';
+        btnClock.addEventListener('click', () => {
+          const nextRepeat = isClock ? 0 : 3.5;
+          const nextLabel = !isClock && labelVal !== 'CLK' ? 'CLK' : labelVal;
+          this.editor.updatePartProps(part.id, { repeatInterval: nextRepeat, label: nextLabel });
+        });
+        rowClock.appendChild(btnClock);
+        body.appendChild(rowClock);
+
+        if (isClock) {
+          const rowPeriod = document.createElement('div');
+          rowPeriod.className = 'insp-row';
+          rowPeriod.innerHTML = `<span>Clock Period (s)</span>`;
+          const inpPeriod = document.createElement('input');
+          inpPeriod.type = 'number';
+          inpPeriod.step = '0.2';
+          inpPeriod.min = '0.8';
+          inpPeriod.max = '30';
+          inpPeriod.value = String(repeatVal);
+          inpPeriod.addEventListener('change', () => {
+            const v = Math.max(0.8, Number(inpPeriod.value) || 3.5);
+            this.editor.updatePartProps(part.id, { repeatInterval: v });
+          });
+          rowPeriod.appendChild(inpPeriod);
+          body.appendChild(rowPeriod);
+        }
+
+        const rowDelay = document.createElement('div');
+        rowDelay.className = 'insp-row';
+        rowDelay.innerHTML = `<span>Start Delay (s)</span>`;
+        const inpDelay = document.createElement('input');
+        inpDelay.type = 'number';
+        inpDelay.step = '0.1';
+        inpDelay.min = '0';
+        inpDelay.max = '20';
+        inpDelay.value = String(delayVal);
+        inpDelay.addEventListener('change', () => {
+          const v = Math.max(0, Number(inpDelay.value) || 0);
+          this.editor.updatePartProps(part.id, { delay: v });
+        });
+        rowDelay.appendChild(inpDelay);
+        body.appendChild(rowDelay);
+
+        const rowLabel = document.createElement('div');
+        rowLabel.className = 'insp-row';
+        rowLabel.innerHTML = `<span>Label</span>`;
+        const inpLabel = document.createElement('input');
+        inpLabel.type = 'text';
+        inpLabel.maxLength = 8;
+        inpLabel.value = labelVal;
+        inpLabel.addEventListener('change', () => {
+          this.editor.updatePartProps(part.id, { label: inpLabel.value.trim() || 'IN' });
+        });
+        rowLabel.appendChild(inpLabel);
+        body.appendChild(rowLabel);
+      }
+    } else if (part.type === 'rocker') {
+      const curBit = props.initialState ? 1 : 0;
+      const rowBit = document.createElement('div');
+      rowBit.className = 'insp-row';
+      rowBit.innerHTML = `<span>Initial Bit</span>`;
+      const btnBit = document.createElement('button');
+      btnBit.className = `insp-toggle ${curBit ? 'on' : ''}`;
+      btnBit.textContent = curBit ? 'State 1 (Right)' : 'State 0 (Left)';
+      btnBit.disabled = Boolean(part.locked);
+      btnBit.addEventListener('click', () => {
+        const next = curBit ? 0 : 1;
+        this.editor.updatePartProps(part.id, { initialState: next });
+        this.audio.playLatchClick(next);
+      });
+      rowBit.appendChild(btnBit);
+      body.appendChild(rowBit);
+    } else if (part.type === 'splitter' || part.type === 'bridge' || part.type === 'blocker' || part.type === 'and_gate') {
+      const isReset = Boolean(props.resettable);
+      const rowReset = document.createElement('div');
+      rowReset.className = 'insp-row';
+      rowReset.innerHTML = `<span>Hinged / Auto-Reset</span>`;
+      const btnReset = document.createElement('button');
+      btnReset.className = `insp-toggle ${isReset ? 'on' : ''}`;
+      btnReset.textContent = isReset ? 'Hinged (Resettable)' : 'One-Shot';
+      btnReset.disabled = Boolean(part.locked);
+      btnReset.addEventListener('click', () => {
+        this.editor.updatePartProps(part.id, { resettable: !isReset });
+        this.audio.playLatchClick(!isReset ? 1 : 0);
+      });
+      rowReset.appendChild(btnReset);
+      body.appendChild(rowReset);
+    } else if (part.type === 'bell' && !part.locked) {
+      const rowLabel = document.createElement('div');
+      rowLabel.className = 'insp-row';
+      rowLabel.innerHTML = `<span>Label</span>`;
+      const inpLabel = document.createElement('input');
+      inpLabel.type = 'text';
+      inpLabel.maxLength = 8;
+      inpLabel.value = props.label || 'OUT';
+      inpLabel.addEventListener('change', () => {
+        this.editor.updatePartProps(part.id, { label: inpLabel.value.trim() || 'OUT' });
+      });
+      rowLabel.appendChild(inpLabel);
+      body.appendChild(rowLabel);
+    }
+
+    this.el.btnInspRotate.disabled = Boolean(part.locked);
+    this.el.btnInspDelete.disabled = Boolean(part.locked);
+    this.el.partInspector.classList.remove('hidden');
+  }
+
   _syncEditorUI() {
     this.el.btnToolPlace.classList.toggle('active', this.editor.tool === 'place');
     this.el.btnToolBrush.classList.toggle('active', this.editor.tool === 'brush');
+    this.el.btnToolSelect.classList.toggle('active', this.editor.tool === 'select');
     this.el.btnDeleteMode.classList.toggle('active', this.editor.tool === 'erase');
+    this.el.btnSnapGrid.classList.toggle('active', this.editor.snapToGrid);
+    this.el.btnSnapFree.classList.toggle('active', !this.editor.snapToGrid);
 
     const cards = this.el.partList.querySelectorAll('.part-card');
     cards.forEach((c) => {

@@ -8,14 +8,19 @@ const FOOTPRINTS = {
   domino: { w: 0.44, h: 1.0, d: 0.17 },
   hinged_domino: { w: 0.56, h: 1.0, d: 0.42 },
   splitter: { w: 1.72, h: 0.9, d: 1.72 },
-  bridge: { w: 0.88, h: 1.45, d: 4.78 },
+  bridge: { w: 0.88, h: 1.45, d: 4.95 },
   blocker: { w: 2.3, h: 0.95, d: 2.1 },
   and_gate: { w: 2.3, h: 1.35, d: 2.2 },
   rocker: { w: 2.8, h: 1.15, d: 2.6 },
   marble_chute: { w: 0.72, h: 1.35, d: 4.15 },
   pusher: { w: 0.82, h: 0.72, d: 1.15 },
+  clock_pusher: { w: 0.82, h: 0.78, d: 1.15 },
   bell: { w: 0.96, h: 1.38, d: 0.96 },
 };
+
+function isPusherType(type) {
+  return type === 'pusher' || type === 'clock_pusher';
+}
 
 export class EditorController {
   constructor(sceneManager, runner, audioEngine) {
@@ -24,9 +29,11 @@ export class EditorController {
     this.audio = audioEngine;
 
     this.selectedType = 'domino';
-    this.tool = 'place'; // 'place' | 'brush' | 'erase'
+    this.tool = 'place'; // 'place' | 'brush' | 'select' | 'erase'
+    this.snapToGrid = true; // Snap-to-grid by default (toggleable to Free Mode!)
     this.rotation = 0;
     this.allowedTypes = null; // null = all parts allowed (Sandbox)
+    this.selectedPartId = null;
 
     this.undoStack = [];
     this.redoStack = [];
@@ -37,19 +44,60 @@ export class EditorController {
     this.groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
     this.isBrushing = false;
+    this.isErasingDrag = false;
+    this.eraseDragPushed = false;
     this.brushPoints = [];
     this.brushPreviewGroup = new THREE.Group();
     this.sceneManager.overlayGroup.add(this.brushPreviewGroup);
 
+    // Track right-click vs right-drag so quick RMB click erases without breaking OrbitControls
+    this._rmbDownPos = null;
+
+    // Ghost preview for Snap Place / Brush
     this.ghostGroup = new THREE.Group();
     this.ghostGroup.visible = false;
     this.sceneManager.overlayGroup.add(this.ghostGroup);
     this._rebuildGhost();
 
+    // Hover & selection highlight rings on the workbench
+    this.hoverRing = this._makeRing('#d93b3b', 0.65);
+    this.hoverRing.visible = false;
+    this.selectRing = this._makeRing('#e09b2d', 0.85);
+    this.selectRing.visible = false;
+    this.sceneManager.overlayGroup.add(this.hoverRing, this.selectRing);
+
     this.onStateChange = null;
+    this.onSelectionChange = null;
     this.onNotify = null;
 
     this._bindEvents();
+  }
+
+  _makeRing(color, opacity) {
+    const geo = new THREE.RingGeometry(0.46, 0.62, 32);
+    const mat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = 0.035;
+    return mesh;
+  }
+
+  _positionRingOnPart(ring, part) {
+    if (!part) {
+      ring.visible = false;
+      return;
+    }
+    const fp = FOOTPRINTS[part.type] || { w: 0.7, d: 0.7 };
+    const radius = Math.max(fp.w, fp.d) * 0.62;
+    ring.scale.set(radius / 0.54, radius / 0.54, 1);
+    ring.position.set(part.x, 0.04, part.z);
+    ring.visible = true;
   }
 
   _bindEvents() {
@@ -71,7 +119,7 @@ export class EditorController {
   setSelectedType(type) {
     if (this.allowedTypes && !this.allowedTypes.has(type)) return false;
     this.selectedType = type;
-    if (this.tool === 'erase') this.tool = 'place';
+    if (this.tool === 'erase' || this.tool === 'select') this.tool = 'place';
     const def = getPartDef(type);
     if (this.tool === 'brush' && !def?.brushable) {
       this.tool = 'place';
@@ -85,17 +133,104 @@ export class EditorController {
     if (tool === 'brush') {
       const def = getPartDef(this.selectedType);
       if (!def?.brushable) {
-        this.selectedType = this.allowedTypes?.has('hinged_domino') && !this.allowedTypes?.has('domino')
-          ? 'hinged_domino'
-          : 'domino';
+        this.selectedType =
+          this.allowedTypes?.has('hinged_domino') && !this.allowedTypes?.has('domino')
+            ? 'hinged_domino'
+            : 'domino';
       }
     }
     this.tool = tool;
+    this.hoverRing.visible = false;
     this._rebuildGhost();
     this.onStateChange?.();
   }
 
+  setSnapToGrid(enabled) {
+    this.snapToGrid = Boolean(enabled);
+    this.onStateChange?.();
+    return this.snapToGrid;
+  }
+
+  toggleSnapToGrid() {
+    return this.setSnapToGrid(!this.snapToGrid);
+  }
+
+  selectPart(partId) {
+    const part = partId ? this.runner.getBlueprint().find((p) => p.id === partId) || null : null;
+    this.selectedPartId = part ? part.id : null;
+    this._positionRingOnPart(this.selectRing, part);
+    this.onSelectionChange?.(part);
+    return part;
+  }
+
+  getSelectedPart() {
+    if (!this.selectedPartId) return null;
+    return this.runner.getBlueprint().find((p) => p.id === this.selectedPartId) || null;
+  }
+
+  updatePartProps(partId, propPatch, { allowWhenLocked = false } = {}) {
+    const bp = this.runner.getBlueprint();
+    const target = bp.find((p) => p.id === partId);
+    if (!target) return null;
+    if (target.locked && !allowWhenLocked) {
+      this.onNotify?.('Fixed level fixture cannot be modified');
+      return null;
+    }
+    this._pushHistory();
+    target.props = { ...(target.props || {}), ...propPatch };
+    this.runner.reset();
+    this._positionRingOnPart(this.selectRing, target);
+    this.onSelectionChange?.(target);
+    this.onStateChange?.();
+    return target;
+  }
+
+  rotateSelectedPart(delta = Math.PI / 4) {
+    const target = this.getSelectedPart();
+    if (!target) return false;
+    if (target.locked) {
+      this.onNotify?.('Fixed level fixture cannot be rotated');
+      return false;
+    }
+    this._pushHistory();
+    target.rotation = (target.rotation + delta) % (Math.PI * 2);
+    this.runner.reset();
+    this._positionRingOnPart(this.selectRing, target);
+    this.audio?.playPlace();
+    this.onSelectionChange?.(target);
+    this.onStateChange?.();
+    return true;
+  }
+
+  deletePartById(partId, { pushUndo = true } = {}) {
+    if (!partId) return false;
+    const target = this.runner.getBlueprint().find((p) => p.id === partId);
+    if (!target) return false;
+    if (target.locked) {
+      this.onNotify?.('Fixed level fixture cannot be erased');
+      return false;
+    }
+    if (pushUndo) this._pushHistory();
+    this.runner.removePartById(partId);
+    if (this.selectedPartId === partId) {
+      this.selectPart(null);
+    }
+    this.hoverRing.visible = false;
+    this.audio?.playDelete();
+    this.onStateChange?.();
+    return true;
+  }
+
+  deleteSelectedPart() {
+    if (!this.selectedPartId) return false;
+    return this.deletePartById(this.selectedPartId);
+  }
+
   rotate(delta = Math.PI / 4) {
+    if (this.tool === 'select' && this.selectedPartId) {
+      this.rotateSelectedPart(delta);
+      return;
+    }
     this.rotation = (this.rotation + delta) % (Math.PI * 2);
     this.ghostGroup.rotation.y = this.rotation;
     this.onStateChange?.();
@@ -104,6 +239,7 @@ export class EditorController {
   clearHistory() {
     this.undoStack = [];
     this.redoStack = [];
+    this.selectPart(null);
   }
 
   _pushHistory() {
@@ -127,6 +263,7 @@ export class EditorController {
     this.redoStack.push(current);
     const prev = this.undoStack.pop();
     this.runner.setBlueprint(prev);
+    this.selectPart(this.selectedPartId);
     this.audio?.playDelete();
     this.onStateChange?.();
   }
@@ -140,6 +277,7 @@ export class EditorController {
     this.undoStack.push(current);
     const next = this.redoStack.pop();
     this.runner.setBlueprint(next);
+    this.selectPart(this.selectedPartId);
     this.audio?.playPlace();
     this.onStateChange?.();
   }
@@ -148,7 +286,7 @@ export class EditorController {
     while (this.ghostGroup.children.length > 0) {
       this.ghostGroup.remove(this.ghostGroup.children[0]);
     }
-    if (this.tool === 'erase') {
+    if (this.tool === 'erase' || this.tool === 'select') {
       this.ghostGroup.visible = false;
       return;
     }
@@ -169,7 +307,6 @@ export class EditorController {
     mesh.position.y = fp.h / 2;
     this.ghostGroup.add(mesh);
 
-    // Subtle crisp outline wireframe
     const edges = new THREE.EdgesGeometry(boxGeo);
     const line = new THREE.LineSegments(
       edges,
@@ -178,7 +315,6 @@ export class EditorController {
     line.position.y = fp.h / 2;
     this.ghostGroup.add(line);
 
-    // Forward direction chevron on floor
     const arrow = createArrowChevron('#c56a2d', 0.85);
     arrow.position.set(0, 0.03, fp.d / 2 + 0.35);
     this.ghostGroup.add(arrow);
@@ -203,14 +339,29 @@ export class EditorController {
     return pt;
   }
 
-  _hitPartId() {
+  /**
+   * Finds the hovered/clicked part using 3D mesh raycasting PLUS a generous
+   * ground-proximity fallback so thin dominoes are never missed!
+   */
+  _hitPartId(groundPt = null, maxFallbackDist = 0.48) {
     const hits = this.raycaster.intersectObjects(this.sceneManager.machineGroup.children, true);
     for (const hit of hits) {
       if (hit.object.userData?.partId) {
         return hit.object.userData.partId;
       }
     }
-    return null;
+    const pt = groundPt || this._hitGround();
+    if (!pt) return null;
+    let bestId = null;
+    let bestDist = maxFallbackDist;
+    for (const p of this.runner.getBlueprint()) {
+      const d = Math.hypot(p.x - pt.x, p.z - pt.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = p.id;
+      }
+    }
+    return bestId;
   }
 
   _snapCoord(v, step = 0.5) {
@@ -221,34 +372,84 @@ export class EditorController {
     this._updatePointer(e);
     const pt = this._hitGround();
 
+    if (this.isErasingDrag) {
+      const hitId = this._hitPartId(pt, 0.52);
+      if (hitId) {
+        const target = this.runner.getBlueprint().find((p) => p.id === hitId);
+        if (target && !target.locked) {
+          this.deletePartById(hitId, { pushUndo: !this.eraseDragPushed });
+          this.eraseDragPushed = true;
+        }
+      }
+      return;
+    }
+
     if (this.isBrushing && pt) {
       this._appendBrushPoint(pt);
       return;
     }
 
-    if (this.runner.running || this.tool === 'erase' || !pt) {
+    // Show crimson target ring in Erase mode, or subtle hover in Select mode
+    if (this.tool === 'erase' || this.tool === 'select') {
+      this.ghostGroup.visible = false;
+      const hoverId = this._hitPartId(pt, 0.5);
+      const hoverPart = hoverId ? this.runner.getBlueprint().find((p) => p.id === hoverId) : null;
+      if (hoverPart && (this.tool === 'select' || !hoverPart.locked)) {
+        this.hoverRing.material.color.set(this.tool === 'erase' ? '#d93b3b' : '#2a8553');
+        this._positionRingOnPart(this.hoverRing, hoverPart);
+      } else {
+        this.hoverRing.visible = false;
+      }
+      return;
+    }
+
+    this.hoverRing.visible = false;
+
+    if (this.runner.running || !pt) {
       this.ghostGroup.visible = false;
       return;
     }
 
-    const step = this.tool === 'brush' ? 0.25 : 0.5;
     this.ghostGroup.visible = true;
-    this.ghostGroup.position.set(this._snapCoord(pt.x, step), 0, this._snapCoord(pt.z, step));
+    if (this.snapToGrid) {
+      this.ghostGroup.position.set(this._snapCoord(pt.x, 0.5), 0, this._snapCoord(pt.z, 0.5));
+    } else {
+      this.ghostGroup.position.set(pt.x, 0, pt.z);
+    }
     this.ghostGroup.rotation.y = this.rotation;
   }
 
   _onPointerDown(e) {
-    // Only handle Left-click for editing/interaction (Right-drag orbits!)
+    // Track quick right-click (no drag) for instant erase!
+    if (e.button === 2) {
+      this._rmbDownPos = { x: e.clientX, y: e.clientY };
+      return;
+    }
+
+    // Only handle Left-click for editing/interaction
     if (e.button !== 0) return;
 
     this._updatePointer(e);
-    const clickedId = this._hitPartId();
+    const pt = this._hitGround();
+    const clickedId = this._hitPartId(pt, this.tool === 'erase' || this.tool === 'select' ? 0.52 : 0.34);
+
+    // Erase tool: works even if simulation is currently running (auto-resets & erases!), plus supports drag-erase!
+    if (this.tool === 'erase') {
+      if (this.runner.running) this.runner.reset();
+      this.isErasingDrag = true;
+      this.eraseDragPushed = false;
+      if (clickedId) {
+        const deleted = this.deletePartById(clickedId, { pushUndo: true });
+        if (deleted) this.eraseDragPushed = true;
+      }
+      return;
+    }
 
     // During Play mode: allow clicking Pushers to manually fire impulses!
     if (this.runner.running) {
       if (clickedId) {
         const inst = this.runner.getInstanceById(clickedId);
-        if (inst?.type === 'pusher') {
+        if (inst && isPusherType(inst.data.type)) {
           inst.triggerPulse();
           this.onNotify?.(`Fired pusher ${inst.data.props?.label || ''}`);
         }
@@ -256,68 +457,72 @@ export class EditorController {
       return;
     }
 
-    // Shift+Click on an existing Rocker toggles initial state (0/1), or Pusher toggles active (1/0)
+    // Select / Inspect tool
+    if (this.tool === 'select') {
+      this.selectPart(clickedId);
+      return;
+    }
+
+    // Shift+Click quick toggle on Pusher (ON/OFF — works on ALL pushers!) or Rocker (0/1)
     if (e.shiftKey && clickedId) {
-      const bp = this.runner.getBlueprint();
-      const target = bp.find((p) => p.id === clickedId);
-      if (target && !target.locked) {
-        if (target.type === 'rocker') {
-          this._pushHistory();
-          target.props = { ...target.props, initialState: target.props?.initialState ? 0 : 1 };
-          this.runner.reset();
-          this.audio?.playLatchClick(target.props.initialState);
-          this.onNotify?.(`Rocker initial state → ${target.props.initialState}`);
-          return;
-        }
-        if (target.type === 'pusher') {
-          this._pushHistory();
+      const target = this.runner.getBlueprint().find((p) => p.id === clickedId);
+      if (target) {
+        if (isPusherType(target.type)) {
           const nextActive = target.props?.active === false ? true : false;
-          target.props = { ...target.props, active: nextActive };
-          this.runner.reset();
+          this.updatePartProps(target.id, { active: nextActive }, { allowWhenLocked: true });
+          this.selectPart(target.id);
           this.audio?.playLatchClick(nextActive ? 1 : 0);
           this.onNotify?.(`Pusher ${target.props?.label || ''} → ${nextActive ? 'ON (1)' : 'OFF (0)'}`);
           return;
         }
-      }
-    }
-
-    // Erase tool
-    if (this.tool === 'erase') {
-      if (clickedId) {
-        const target = this.runner.getBlueprint().find((p) => p.id === clickedId);
-        if (target?.locked) {
-          this.onNotify?.('Fixed level fixture cannot be erased');
+        if (target.type === 'rocker' && !target.locked) {
+          const nextBit = target.props?.initialState ? 0 : 1;
+          this.updatePartProps(target.id, { initialState: nextBit });
+          this.selectPart(target.id);
+          this.audio?.playLatchClick(nextBit);
+          this.onNotify?.(`Rocker initial state → ${nextBit}`);
           return;
         }
-        this._pushHistory();
-        this.runner.removePartById(clickedId);
-        this.audio?.playDelete();
-        this.onStateChange?.();
       }
-      return;
     }
 
-    const pt = this._hitGround();
+    // Left-clicking directly on an existing Pusher (or Rocker) while paused opens its Inspector so you can toggle ON/OFF easily!
+    if (clickedId && this.tool === 'place') {
+      const existing = this.runner.getBlueprint().find((p) => p.id === clickedId);
+      if (existing && (isPusherType(existing.type) || existing.type === 'rocker')) {
+        this.selectPart(existing.id);
+        return;
+      }
+    }
+
     if (!pt) return;
 
     // Domino Brush start
     if (this.tool === 'brush') {
       this.isBrushing = true;
-      this.brushPoints = [{ x: pt.x, z: pt.z }];
+      const startX = this.snapToGrid ? this._snapCoord(pt.x, 0.5) : pt.x;
+      const startZ = this.snapToGrid ? this._snapCoord(pt.z, 0.5) : pt.z;
+      this.brushPoints = [{ x: startX, z: startZ }];
       this._rebuildBrushPreview();
       return;
     }
 
-    // Snap-Place single part
-    const sx = this._snapCoord(pt.x, 0.5);
-    const sz = this._snapCoord(pt.z, 0.5);
+    // Place single part (snapped to 0.5 grid or free)
+    const sx = this.snapToGrid ? this._snapCoord(pt.x, 0.5) : Number(pt.x.toFixed(3));
+    const sz = this.snapToGrid ? this._snapCoord(pt.z, 0.5) : Number(pt.z.toFixed(3));
 
     this._pushHistory();
     const extraProps = {};
     if (this.selectedType === 'pusher') {
-      const count = this.runner.getBlueprint().filter((p) => p.type === 'pusher').length;
+      const count = this.runner.getBlueprint().filter((p) => isPusherType(p.type)).length;
       extraProps.label = String.fromCharCode(65 + (count % 26));
       extraProps.delay = 0.25;
+      extraProps.repeatInterval = 0;
+      extraProps.active = true;
+    } else if (this.selectedType === 'clock_pusher') {
+      extraProps.label = 'CLK';
+      extraProps.delay = 0.25;
+      extraProps.repeatInterval = 3.5;
       extraProps.active = true;
     } else if (this.selectedType === 'bell') {
       const count = this.runner.getBlueprint().filter((p) => p.type === 'bell').length;
@@ -325,8 +530,9 @@ export class EditorController {
       extraProps.toneIndex = count;
     }
 
+    const newId = generatePartId(this.selectedType);
     this.runner.addPartData({
-      id: generatePartId(this.selectedType),
+      id: newId,
       type: this.selectedType,
       x: sx,
       z: sz,
@@ -334,6 +540,16 @@ export class EditorController {
       locked: false,
       props: extraProps,
     });
+    if (
+      isPusherType(this.selectedType) ||
+      this.selectedType === 'rocker' ||
+      this.selectedType === 'splitter' ||
+      this.selectedType === 'bridge' ||
+      this.selectedType === 'blocker' ||
+      this.selectedType === 'and_gate'
+    ) {
+      this.selectPart(newId);
+    }
     this.audio?.playPlace();
     this.onStateChange?.();
   }
@@ -343,9 +559,30 @@ export class EditorController {
     const dx = pt.x - last.x;
     const dz = pt.z - last.z;
     const dist = Math.hypot(dx, dz);
-    if (dist < DOMINO_SPACING) return;
 
-    // Interpolate evenly spaced dominoes along long fast drags
+    if (this.snapToGrid) {
+      const gridStep = 0.5;
+      if (dist < gridStep) return;
+
+      // Quantize drag direction to clean 45-degree grid axes (cardinals land on exact 0.5 grid lines!)
+      const qAngle = Math.round(Math.atan2(dx, dz) / (Math.PI / 4)) * (Math.PI / 4);
+      const ux = Math.sin(qAngle);
+      const uz = Math.cos(qAngle);
+      const steps = Math.floor(dist / gridStep);
+      for (let i = 1; i <= steps; i++) {
+        let nx = last.x + ux * gridStep * i;
+        let nz = last.z + uz * gridStep * i;
+        // Snap exact cardinal steps cleanly to avoid floating drift
+        if (Math.abs(ux) < 0.01) nx = this._snapCoord(nx, 0.5);
+        if (Math.abs(uz) < 0.01) nz = this._snapCoord(nz, 0.5);
+        this.brushPoints.push({ x: nx, z: nz });
+      }
+      this._rebuildBrushPreview();
+      return;
+    }
+
+    // Free-mode smooth curve brush
+    if (dist < DOMINO_SPACING) return;
     const steps = Math.floor(dist / DOMINO_SPACING);
     const ux = dx / dist;
     const uz = dz / dist;
@@ -388,7 +625,29 @@ export class EditorController {
     }
   }
 
-  _onPointerUp() {
+  _onPointerUp(e) {
+    // Quick Right-Click (moved < 5px) -> instant erase!
+    if (e.button === 2 && this._rmbDownPos) {
+      const moved = Math.hypot(e.clientX - this._rmbDownPos.x, e.clientY - this._rmbDownPos.y);
+      this._rmbDownPos = null;
+      if (moved < 5) {
+        this._updatePointer(e);
+        const pt = this._hitGround();
+        const hitId = this._hitPartId(pt, 0.52);
+        if (hitId) {
+          if (this.runner.running) this.runner.reset();
+          this.deletePartById(hitId, { pushUndo: true });
+        }
+      }
+      return;
+    }
+
+    if (this.isErasingDrag) {
+      this.isErasingDrag = false;
+      this.eraseDragPushed = false;
+      return;
+    }
+
     if (!this.isBrushing) return;
     this.isBrushing = false;
 
@@ -405,10 +664,7 @@ export class EditorController {
 
     for (let i = 0; i < pts.length; i++) {
       const cur = pts[i];
-      // Skip if right on top of an existing domino
-      const tooClose = newParts.some(
-        (p) => Math.hypot(p.x - cur.x, p.z - cur.z) < 0.36
-      );
+      const tooClose = newParts.some((p) => Math.hypot(p.x - cur.x, p.z - cur.z) < 0.36);
       if (tooClose) continue;
 
       let angle = this.rotation;

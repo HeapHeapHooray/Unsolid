@@ -89,7 +89,7 @@ export class MachineRunner {
         ...part,
         props: { ...(part.props || {}) },
       };
-      if (inputOverrides && part.type === 'pusher') {
+      if (inputOverrides && (part.type === 'pusher' || part.type === 'clock_pusher')) {
         const lbl = effectivePart.props.label;
         if (lbl && Object.prototype.hasOwnProperty.call(inputOverrides, lbl)) {
           effectivePart.props.active = Boolean(inputOverrides[lbl]);

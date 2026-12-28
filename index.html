@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Unsolid — Domino-Centric Rube-Goldberg Computing</title>
+  <link rel="icon" type="image/png" href="./assets/Unsolid_logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -26,7 +27,9 @@
     <!-- Top Bar -->
     <header id="top-bar" class="glass-panel">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">▮▮▯</span>
+        <div class="brand-mark">
+          <img class="brand-logo" src="./assets/Unsolid_logo.png" alt="Unsolid logo" />
+        </div>
         <div>
           <h1>Unsolid</h1>
           <span class="brand-sub">Reactivity · Synergy · Universal Machines</span>
@@ -83,9 +86,15 @@
         </div>
       </div>
 
-      <div class="brush-toggle-row">
-        <button id="btn-tool-place" class="tool-pill active" title="Snap-place parts on grid">Snap Place</button>
-        <button id="btn-tool-brush" class="tool-pill" title="Click & drag to paint smooth domino lines">Domino Brush</button>
+      <div class="brush-toggle-row three-col">
+        <button id="btn-tool-place" class="tool-pill active" title="Place parts on board">Place</button>
+        <button id="btn-tool-brush" class="tool-pill" title="Click & drag to paint domino lines (B)">Brush</button>
+        <button id="btn-tool-select" class="tool-pill" title="Select & configure parts (V)">Select</button>
+      </div>
+
+      <div class="snap-toggle-row" title="Toggle Grid Snap vs Free-Mode Brush & Placement (G)">
+        <button id="btn-snap-grid" class="snap-pill active">⊞ Grid Snap</button>
+        <button id="btn-snap-free" class="snap-pill">〰 Free Mode</button>
       </div>
 
       <div id="part-list" class="part-list"></div>
@@ -93,15 +102,30 @@
       <div class="palette-footer">
         <div class="shortcut-hint">
           <span><kbd>LMB</kbd> Place / Paint</span>
-          <span><kbd>RMB</kbd> Orbit / Erase</span>
-          <span><kbd>R</kbd> Rotate</span>
-          <span><kbd>Space</kbd> Play</span>
+          <span><kbd>RMB</kbd> Drag Orbit / Click Erase</span>
+          <span><kbd>Del</kbd> / <kbd>X</kbd> Erase</span>
+          <span><kbd>R</kbd> Rotate · <kbd>V</kbd> Select</span>
         </div>
       </div>
     </aside>
 
     <!-- Right Panel: Campaign / Sandbox Inspector -->
     <aside id="side-panel" class="glass-panel">
+      <!-- Selected Part Inspector (shared across Campaign & Sandbox) -->
+      <div id="part-inspector" class="inspector-card hidden">
+        <div class="inspector-header">
+          <div>
+            <span class="eyebrow">Selected Part</span>
+            <h3 id="insp-title">Impulse Pusher</h3>
+          </div>
+          <button id="btn-insp-close" class="mini-btn" title="Deselect">✕</button>
+        </div>
+        <div id="insp-body" class="inspector-body"></div>
+        <div class="inspector-actions">
+          <button id="btn-insp-rotate" class="secondary-btn">Rotate 45°</button>
+          <button id="btn-insp-delete" class="secondary-btn danger">Delete (Del)</button>
+        </div>
+      </div>
       <!-- Campaign View -->
       <div id="campaign-view">
         <div class="panel-header">

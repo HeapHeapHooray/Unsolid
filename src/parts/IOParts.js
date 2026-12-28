@@ -24,9 +24,10 @@ export function createPusherPart(data, ctx) {
   const { physics, sceneGroup, audio } = ctx;
   const root = new THREE.Group();
 
-  const label = data.props?.label ?? 'IN';
+  const isClockDefault = data.type === 'clock_pusher';
+  const label = data.props?.label ?? (isClockDefault ? 'CLK' : 'IN');
   const delay = data.props?.delay ?? 0.25;
-  const repeatInterval = data.props?.repeatInterval ?? 0;
+  const repeatInterval = data.props?.repeatInterval ?? (isClockDefault ? 3.5 : 0);
   let active = data.props?.active !== false;
 
   const base = new THREE.Group();
@@ -45,9 +46,20 @@ export function createPusherPart(data, ctx) {
   cap.position.y = 0.63;
   base.add(cap);
 
+  // Periodic CLK ring halo around status lamp so clocks are visually distinct
+  if (repeatInterval > 0) {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.16, 0.028, 10, 20),
+      MATERIALS.brass
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.set(0, 0.69, -0.18);
+    base.add(ring);
+  }
+
   // Active status jewel lamp
   const lampMat = new THREE.MeshStandardMaterial({
-    color: active ? '#ff8b38' : '#58534d',
+    color: active ? '#ff8b38' : '#46413c',
     emissive: active ? '#ff6d1f' : '#000000',
     emissiveIntensity: active ? 0.95 : 0,
     roughness: 0.25,
@@ -57,7 +69,13 @@ export function createPusherPart(data, ctx) {
   base.add(lamp);
 
   // Input Label
-  const badge = createLabelBadge(label, { bg: active ? '#a64d19' : '#4a453f', width: 0.56, height: 0.26, fontSize: 42 });
+  const displayLabel = active ? label : `${label} OFF`;
+  const badge = createLabelBadge(displayLabel, {
+    bg: active ? (repeatInterval > 0 ? '#8c3d12' : '#a64d19') : '#4a453f',
+    width: 0.64,
+    height: 0.26,
+    fontSize: active ? 40 : 32,
+  });
   badge.position.set(0, 0.675, 0.16);
   base.add(badge);
 
