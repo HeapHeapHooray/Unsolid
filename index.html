@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unsolid — Domino-Centric Rube-Goldberg Computing</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./src/ui/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+        "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <!-- 3D Viewport -->
+    <div id="viewport"></div>
+
+    <!-- Top Bar -->
+    <header id="top-bar" class="glass-panel">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">▮▮▯</span>
+        <div>
+          <h1>Unsolid</h1>
+          <span class="brand-sub">Reactivity · Synergy · Universal Machines</span>
+        </div>
+      </div>
+
+      <div class="mode-switcher" role="tablist" aria-label="Application mode">
+        <button id="btn-mode-campaign" class="mode-btn active" role="tab" aria-selected="true">Campaign</button>
+        <button id="btn-mode-sandbox" class="mode-btn" role="tab" aria-selected="false">Sandbox</button>
+      </div>
+
+      <div class="sim-controls">
+        <button id="btn-play" class="sim-btn primary" title="Play / Pause simulation (Space)">
+          <span class="icon">▶</span>
+          <span class="label">Play</span>
+        </button>
+        <button id="btn-reset" class="sim-btn" title="Reset machine to upright state (Backspace)">
+          <span class="icon">↺</span>
+          <span class="label">Reset</span>
+        </button>
+        <button id="btn-verify" class="sim-btn accent" title="Run automated level test cases">
+          <span class="icon">✓</span>
+          <span class="label">Test Level</span>
+        </button>
+
+        <div class="divider"></div>
+
+        <div class="speed-group" title="Simulation speed">
+          <button class="speed-btn" data-speed="0.25">0.25×</button>
+          <button class="speed-btn" data-speed="0.5">0.5×</button>
+          <button class="speed-btn active" data-speed="1">1×</button>
+          <button class="speed-btn" data-speed="2">2×</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <button id="btn-topview" class="icon-btn" title="Toggle Top-Down Blueprint View (T)">⊞</button>
+        <button id="btn-mute" class="icon-btn" title="Toggle Foley Audio (M)">🔊</button>
+      </div>
+    </header>
+
+    <!-- Left Panel: Part Palette & Tools -->
+    <aside id="palette-panel" class="glass-panel">
+      <div class="panel-header">
+        <h2>Mechanisms</h2>
+        <div class="tool-actions">
+          <button id="btn-undo" class="mini-btn" title="Undo (Ctrl+Z)">↶</button>
+          <button id="btn-redo" class="mini-btn" title="Redo (Ctrl+Y)">↷</button>
+          <button id="btn-rotate" class="mini-btn" title="Rotate Part 45° (R)">⟳</button>
+          <button id="btn-delete-mode" class="mini-btn" title="Erase Tool (X)">✕</button>
+        </div>
+      </div>
+
+      <div class="brush-toggle-row">
+        <button id="btn-tool-place" class="tool-pill active" title="Snap-place parts on grid">Snap Place</button>
+        <button id="btn-tool-brush" class="tool-pill" title="Click & drag to paint smooth domino lines">Domino Brush</button>
+      </div>
+
+      <div id="part-list" class="part-list"></div>
+
+      <div class="palette-footer">
+        <div class="shortcut-hint">
+          <span><kbd>LMB</kbd> Place / Paint</span>
+          <span><kbd>RMB</kbd> Orbit / Erase</span>
+          <span><kbd>R</kbd> Rotate</span>
+          <span><kbd>Space</kbd> Play</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Panel: Campaign / Sandbox Inspector -->
+    <aside id="side-panel" class="glass-panel">
+      <!-- Campaign View -->
+      <div id="campaign-view">
+        <div class="panel-header">
+          <div>
+            <span id="level-chapter" class="eyebrow">Chapter 1 · Reactivity</span>
+            <h2 id="level-title">1.1 First Spark</h2>
+          </div>
+          <button id="btn-level-select" class="mini-btn wide" title="Choose Level">Levels ▾</button>
+        </div>
+
+        <p id="level-description" class="level-desc"></p>
+
+        <div class="concept-card">
+          <span class="concept-tag">Essence of Computing</span>
+          <p id="level-concept"></p>
+        </div>
+
+        <div class="objectives-section">
+          <h3>Verification Truth Table</h3>
+          <div id="test-cases-list" class="test-cases-list"></div>
+        </div>
+
+        <div class="level-actions">
+          <button id="btn-hint" class="secondary-btn">Hint</button>
+          <button id="btn-load-solution" class="secondary-btn" title="Load a working reference contraption">Reference</button>
+          <button id="btn-clear-user" class="secondary-btn" title="Clear parts you placed">Clear Mine</button>
+        </div>
+
+        <div id="hint-box" class="hint-box hidden"></div>
+        <div id="victory-banner" class="victory-banner hidden">
+          <div class="victory-title">Synergy Achieved!</div>
+          <p id="victory-text"></p>
+          <button id="btn-next-level" class="sim-btn primary full-width">Next Level →</button>
+        </div>
+      </div>
+
+      <!-- Sandbox View -->
+      <div id="sandbox-view" class="hidden">
+        <div class="panel-header">
+          <div>
+            <span class="eyebrow">Open Workbench</span>
+            <h2>Machine Studio</h2>
+          </div>
+        </div>
+
+        <p class="level-desc">
+          Build arbitrary domino logic, oscillators, memory latches, and Turing-equivalent contraptions. Click any <strong>Pusher</strong> during Play to pulse it manually, or click a <strong>Rocker</strong> while paused to flip its initial state.
+        </p>
+
+        <div class="sandbox-section">
+          <h3>Showcase Machines</h3>
+          <div id="blueprint-list" class="blueprint-list"></div>
+        </div>
+
+        <div class="sandbox-section">
+          <h3>Blueprint JSON</h3>
+          <div class="blueprint-io-row">
+            <button id="btn-export-json" class="secondary-btn">Export JSON</button>
+            <button id="btn-import-json" class="secondary-btn">Import JSON</button>
+            <button id="btn-clear-all" class="secondary-btn danger">Clear Board</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Bottom Status Bar -->
+    <footer id="status-bar" class="glass-panel">
+      <div class="status-left">
+        <span id="status-dot" class="status-dot idle"></span>
+        <span id="status-text">Ready to build</span>
+      </div>
+      <div class="status-metrics">
+        <span>Parts: <strong id="metric-parts">0</strong></span>
+        <span>Toppled: <strong id="metric-toppled">0</strong></span>
+        <span>Bells: <strong id="metric-bells">0</strong></span>
+        <span>Time: <strong id="metric-time">0.00s</strong></span>
+      </div>
+    </footer>
+
+    <!-- Level Picker Modal -->
+    <div id="level-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Select Level">
+      <div class="modal-card glass-panel">
+        <div class="modal-header">
+          <div>
+            <span class="eyebrow">Guided Campaign</span>
+            <h2>From Dominoes to Universality</h2>
+          </div>
+          <button id="btn-close-level-modal" class="icon-btn">✕</button>
+        </div>
+        <div id="level-grid" class="level-grid"></div>
+      </div>
+    </div>
+
+    <!-- JSON Import/Export Modal -->
+    <div id="json-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Blueprint JSON">
+      <div class="modal-card glass-panel small">
+        <div class="modal-header">
+          <h2 id="json-modal-title">Blueprint JSON</h2>
+          <button id="btn-close-json-modal" class="icon-btn">✕</button>
+        </div>
+        <textarea id="json-textarea" spellcheck="false" rows="12" placeholder="Paste Unsolid machine blueprint JSON here..."></textarea>
+        <div class="modal-footer">
+          <button id="btn-json-copy" class="secondary-btn">Copy</button>
+          <button id="btn-json-apply" class="sim-btn primary">Load Blueprint</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

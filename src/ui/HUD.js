@@ -1,0 +1,564 @@
+import { PART_DEFINITIONS } from '../parts/PartRegistry.js';
+import { CAMPAIGN_LEVELS } from '../campaign/levels.js';
+import { SHOWCASE_BLUEPRINTS } from '../campaign/blueprints.js';
+import { serializeBlueprint, deserializeBlueprint } from '../editor/Serializer.js';
+
+const STORAGE_KEY = 'unsolid_completed_levels_v1';
+
+export class HUD {
+  constructor({ sceneManager, runner, editor, verifier, audio }) {
+    this.sceneManager = sceneManager;
+    this.runner = runner;
+    this.editor = editor;
+    this.verifier = verifier;
+    this.audio = audio;
+
+    this.mode = 'campaign'; // 'campaign' | 'sandbox'
+    this.currentLevelIndex = 0;
+    this.completedLevels = this._loadCompleted();
+    this.toastTimer = null;
+
+    this._cacheElements();
+    this._bindEvents();
+    this._renderBlueprints();
+    this.loadLevel(0);
+  }
+
+  _loadCompleted() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return new Set(raw ? JSON.parse(raw) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  _saveCompleted() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify([...this.completedLevels]));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  _cacheElements() {
+    this.el = {
+      btnModeCampaign: document.getElementById('btn-mode-campaign'),
+      btnModeSandbox: document.getElementById('btn-mode-sandbox'),
+      btnPlay: document.getElementById('btn-play'),
+      btnReset: document.getElementById('btn-reset'),
+      btnVerify: document.getElementById('btn-verify'),
+      speedBtns: [...document.querySelectorAll('.speed-btn')],
+      btnTopView: document.getElementById('btn-topview'),
+      btnMute: document.getElementById('btn-mute'),
+
+      btnUndo: document.getElementById('btn-undo'),
+      btnRedo: document.getElementById('btn-redo'),
+      btnRotate: document.getElementById('btn-rotate'),
+      btnDeleteMode: document.getElementById('btn-delete-mode'),
+      btnToolPlace: document.getElementById('btn-tool-place'),
+      btnToolBrush: document.getElementById('btn-tool-brush'),
+      partList: document.getElementById('part-list'),
+
+      campaignView: document.getElementById('campaign-view'),
+      sandboxView: document.getElementById('sandbox-view'),
+      levelChapter: document.getElementById('level-chapter'),
+      levelTitle: document.getElementById('level-title'),
+      levelDesc: document.getElementById('level-description'),
+      levelConcept: document.getElementById('level-concept'),
+      testCasesList: document.getElementById('test-cases-list'),
+      btnLevelSelect: document.getElementById('btn-level-select'),
+      btnHint: document.getElementById('btn-hint'),
+      btnLoadSolution: document.getElementById('btn-load-solution'),
+      btnClearUser: document.getElementById('btn-clear-user'),
+      hintBox: document.getElementById('hint-box'),
+      victoryBanner: document.getElementById('victory-banner'),
+      victoryText: document.getElementById('victory-text'),
+      btnNextLevel: document.getElementById('btn-next-level'),
+
+      blueprintList: document.getElementById('blueprint-list'),
+      btnExportJson: document.getElementById('btn-export-json'),
+      btnImportJson: document.getElementById('btn-import-json'),
+      btnClearAll: document.getElementById('btn-clear-all'),
+
+      statusDot: document.getElementById('status-dot'),
+      statusText: document.getElementById('status-text'),
+      metricParts: document.getElementById('metric-parts'),
+      metricToppled: document.getElementById('metric-toppled'),
+      metricBells: document.getElementById('metric-bells'),
+      metricTime: document.getElementById('metric-time'),
+
+      levelModal: document.getElementById('level-modal'),
+      levelGrid: document.getElementById('level-grid'),
+      btnCloseLevelModal: document.getElementById('btn-close-level-modal'),
+
+      jsonModal: document.getElementById('json-modal'),
+      jsonModalTitle: document.getElementById('json-modal-title'),
+      jsonTextarea: document.getElementById('json-textarea'),
+      btnCloseJsonModal: document.getElementById('btn-close-json-modal'),
+      btnJsonCopy: document.getElementById('btn-json-copy'),
+      btnJsonApply: document.getElementById('btn-json-apply'),
+
+      toast: document.getElementById('toast'),
+    };
+  }
+
+  _bindEvents() {
+    // Mode tabs
+    this.el.btnModeCampaign.addEventListener('click', () => this.setMode('campaign'));
+    this.el.btnModeSandbox.addEventListener('click', () => this.setMode('sandbox'));
+
+    // Simulation controls
+    this.el.btnPlay.addEventListener('click', () => this._togglePlay());
+    this.el.btnReset.addEventListener('click', () => this._resetMachine());
+    this.el.btnVerify.addEventListener('click', () => this._runVerification());
+
+    this.el.speedBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const speed = Number(btn.dataset.speed);
+        this.runner.setSpeed(speed);
+        this.el.speedBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    this.el.btnTopView.addEventListener('click', () => {
+      const top = this.sceneManager.toggleTopView();
+      this.el.btnTopView.classList.toggle('active', top);
+    });
+
+    this.el.btnMute.addEventListener('click', () => {
+      const muted = this.audio.toggleMute();
+      this.el.btnMute.textContent = muted ? '🔇' : '🔊';
+      this.showToast(muted ? 'Audio muted' : 'Foley audio enabled');
+    });
+
+    // Editor toolbar
+    this.el.btnUndo.addEventListener('click', () => this.editor.undo());
+    this.el.btnRedo.addEventListener('click', () => this.editor.redo());
+    this.el.btnRotate.addEventListener('click', () => this.editor.rotate(Math.PI / 4));
+    this.el.btnDeleteMode.addEventListener('click', () => {
+      this.editor.setTool(this.editor.tool === 'erase' ? 'place' : 'erase');
+    });
+    this.el.btnToolPlace.addEventListener('click', () => this.editor.setTool('place'));
+    this.el.btnToolBrush.addEventListener('click', () => this.editor.setTool('brush'));
+
+    // Campaign buttons
+    this.el.btnLevelSelect.addEventListener('click', () => this._openLevelModal());
+    this.el.btnCloseLevelModal.addEventListener('click', () => this.el.levelModal.classList.add('hidden'));
+    this.el.levelModal.addEventListener('click', (e) => {
+      if (e.target === this.el.levelModal) this.el.levelModal.classList.add('hidden');
+    });
+
+    this.el.btnHint.addEventListener('click', () => {
+      this.el.hintBox.classList.toggle('hidden');
+    });
+
+    this.el.btnLoadSolution.addEventListener('click', () => {
+      const lvl = CAMPAIGN_LEVELS[this.currentLevelIndex];
+      this.verifier.cancel();
+      this.editor.clearHistory();
+      const combined = [...lvl.fixedParts, ...lvl.solutionParts];
+      this.runner.setBlueprint(combined);
+      this.sceneManager.frameMachine(combined);
+      this.showToast('Loaded reference contraption — click Test Level or Play!');
+    });
+
+    this.el.btnClearUser.addEventListener('click', () => {
+      const lvl = CAMPAIGN_LEVELS[this.currentLevelIndex];
+      this.verifier.cancel();
+      this.runner.setBlueprint([...lvl.fixedParts]);
+      this.el.victoryBanner.classList.add('hidden');
+      this._renderTestCases(lvl);
+      this.showToast('Cleared user-placed parts');
+    });
+
+    this.el.btnNextLevel.addEventListener('click', () => {
+      if (this.currentLevelIndex === CAMPAIGN_LEVELS.length - 1) {
+        this.setMode('sandbox');
+      } else {
+        this.loadLevel(this.currentLevelIndex + 1);
+      }
+    });
+
+    // Sandbox buttons
+    this.el.btnExportJson.addEventListener('click', () => this._openJsonModal('export'));
+    this.el.btnImportJson.addEventListener('click', () => this._openJsonModal('import'));
+    this.el.btnClearAll.addEventListener('click', () => {
+      this.verifier.cancel();
+      this.editor.clearHistory();
+      this.runner.setBlueprint([]);
+      this.showToast('Cleared workbench');
+    });
+
+    this.el.btnCloseJsonModal.addEventListener('click', () => this.el.jsonModal.classList.add('hidden'));
+    this.el.jsonModal.addEventListener('click', (e) => {
+      if (e.target === this.el.jsonModal) this.el.jsonModal.classList.add('hidden');
+    });
+    this.el.btnJsonCopy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(this.el.jsonTextarea.value);
+        this.showToast('Blueprint JSON copied!');
+      } catch {
+        this.el.jsonTextarea.select();
+        this.showToast('Selected JSON — press Ctrl+C to copy');
+      }
+    });
+    this.el.btnJsonApply.addEventListener('click', () => {
+      try {
+        const { name, parts } = deserializeBlueprint(this.el.jsonTextarea.value);
+        this.setMode('sandbox');
+        this.editor.clearHistory();
+        this.runner.setBlueprint(parts);
+        this.sceneManager.frameMachine(parts);
+        this.el.jsonModal.classList.add('hidden');
+        this.showToast(`Loaded "${name}" (${parts.length} parts)`);
+      } catch (err) {
+        this.showToast(err.message);
+      }
+    });
+
+    // Callbacks from runner & editor
+    this.runner.onMetricsChange = (m) => this._updateMetrics(m);
+    this.editor.onStateChange = () => this._syncEditorUI();
+    this.editor.onNotify = (msg) => this.showToast(msg);
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => this._onKeyDown(e));
+  }
+
+  _onKeyDown(e) {
+    if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) this.editor.redo();
+      else this.editor.undo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      this.editor.redo();
+      return;
+    }
+
+    switch (e.key.toLowerCase()) {
+      case ' ':
+        e.preventDefault();
+        this._togglePlay();
+        break;
+      case 'backspace':
+        e.preventDefault();
+        this._resetMachine();
+        break;
+      case 'escape':
+        this.el.levelModal.classList.add('hidden');
+        this.el.jsonModal.classList.add('hidden');
+        if (this.editor.tool === 'erase') this.editor.setTool('place');
+        break;
+      case 'r':
+        this.editor.rotate(e.shiftKey ? -Math.PI / 4 : Math.PI / 4);
+        break;
+      case 'b':
+        this.editor.setTool(this.editor.tool === 'brush' ? 'place' : 'brush');
+        break;
+      case 'x':
+        this.editor.setTool(this.editor.tool === 'erase' ? 'place' : 'erase');
+        break;
+      case 't': {
+        const top = this.sceneManager.toggleTopView();
+        this.el.btnTopView.classList.toggle('active', top);
+        break;
+      }
+      case 'm': {
+        const muted = this.audio.toggleMute();
+        this.el.btnMute.textContent = muted ? '🔇' : '🔊';
+        break;
+      }
+    }
+  }
+
+  setMode(mode) {
+    if (this.mode === mode) return;
+    this.verifier.cancel();
+    this.mode = mode;
+
+    const isCampaign = mode === 'campaign';
+    this.el.btnModeCampaign.classList.toggle('active', isCampaign);
+    this.el.btnModeSandbox.classList.toggle('active', !isCampaign);
+    this.el.campaignView.classList.toggle('hidden', !isCampaign);
+    this.el.sandboxView.classList.toggle('hidden', isCampaign);
+    this.el.btnVerify.classList.toggle('hidden', !isCampaign);
+
+    if (isCampaign) {
+      this.loadLevel(this.currentLevelIndex);
+    } else {
+      this.editor.setAllowedTypes(null);
+      this._renderPalette();
+      this._syncEditorUI();
+      // Unlock all current parts so user can remix freely in Sandbox
+      const unlocked = this.runner.getBlueprint().map((p) => ({ ...p, locked: false }));
+      this.runner.setBlueprint(unlocked);
+      this.showToast('Sandbox mode — all mechanisms unlocked!');
+    }
+  }
+
+  loadLevel(index) {
+    this.verifier.cancel();
+    this.currentLevelIndex = index;
+    const lvl = CAMPAIGN_LEVELS[index];
+
+    this.mode = 'campaign';
+    this.el.btnModeCampaign.classList.add('active');
+    this.el.btnModeSandbox.classList.remove('active');
+    this.el.campaignView.classList.remove('hidden');
+    this.el.sandboxView.classList.add('hidden');
+    this.el.btnVerify.classList.remove('hidden');
+
+    this.el.levelChapter.textContent = lvl.chapter;
+    this.el.levelTitle.textContent = lvl.title;
+    this.el.levelDesc.textContent = lvl.description;
+    this.el.levelConcept.textContent = lvl.concept;
+    this.el.hintBox.textContent = lvl.hint;
+    this.el.hintBox.classList.add('hidden');
+    this.el.victoryBanner.classList.add('hidden');
+
+    this.editor.setAllowedTypes(lvl.allowedParts);
+    this.editor.clearHistory();
+    this.editor.setTool(lvl.allowedParts.length === 1 && lvl.allowedParts[0] === 'domino' ? 'brush' : 'place');
+    this._renderPalette();
+    this._renderTestCases(lvl);
+
+    this.runner.setBlueprint([...lvl.fixedParts]);
+    this.sceneManager.frameMachine(lvl.fixedParts);
+    this._syncEditorUI();
+  }
+
+  _renderPalette() {
+    const container = this.el.partList;
+    container.innerHTML = '';
+
+    const categories = [];
+    for (const def of PART_DEFINITIONS) {
+      if (!categories.includes(def.category)) categories.push(def.category);
+    }
+
+    for (const cat of categories) {
+      const label = document.createElement('div');
+      label.className = 'part-category-label';
+      label.textContent = cat;
+      container.appendChild(label);
+
+      for (const def of PART_DEFINITIONS.filter((d) => d.category === cat)) {
+        const locked = this.editor.allowedTypes && !this.editor.allowedTypes.has(def.type);
+        const btn = document.createElement('button');
+        btn.className = 'part-card';
+        btn.dataset.type = def.type;
+        if (locked) btn.classList.add('locked');
+        if (this.editor.selectedType === def.type) btn.classList.add('selected');
+
+        btn.innerHTML = `
+          <div class="part-swatch" style="background:${def.swatch}">${def.icon}</div>
+          <div class="part-info">
+            <div class="part-name">${def.name}</div>
+            <div class="part-role">${locked ? 'Unlocks in later level' : def.role}</div>
+          </div>
+        `;
+        btn.addEventListener('click', () => {
+          if (locked) return;
+          this.editor.setSelectedType(def.type);
+        });
+        container.appendChild(btn);
+      }
+    }
+  }
+
+  _renderTestCases(level, states = []) {
+    const list = this.el.testCasesList;
+    list.innerHTML = '';
+    level.testCases.forEach((tc, i) => {
+      const st = states[i] || 'idle';
+      const row = document.createElement('div');
+      row.className = `test-case-row ${st}`;
+      row.id = `tc-row-${i}`;
+      const badgeText =
+        st === 'pass' ? 'PASS' :
+        st === 'fail' ? 'FAIL' :
+        st === 'running' ? 'RUN…' : 'WAIT';
+      row.innerHTML = `
+        <div>
+          <div class="test-case-name">${tc.name}</div>
+          <div class="test-case-expect">${tc.expectLabel}</div>
+        </div>
+        <span class="test-badge">${badgeText}</span>
+      `;
+      list.appendChild(row);
+    });
+  }
+
+  _renderBlueprints() {
+    const list = this.el.blueprintList;
+    list.innerHTML = '';
+    for (const bp of SHOWCASE_BLUEPRINTS) {
+      const card = document.createElement('button');
+      card.className = 'blueprint-card';
+      card.innerHTML = `
+        <div class="blueprint-card-title">${bp.name}</div>
+        <div class="blueprint-card-desc">${bp.description}</div>
+      `;
+      card.addEventListener('click', () => {
+        this.verifier.cancel();
+        this.editor.clearHistory();
+        this.runner.setBlueprint(bp.parts.map((p) => ({ ...p, locked: false })));
+        this.sceneManager.frameMachine(bp.parts);
+        this.showToast(`Loaded "${bp.name}" — press Play!`);
+      });
+      list.appendChild(card);
+    }
+  }
+
+  _openLevelModal() {
+    const grid = this.el.levelGrid;
+    grid.innerHTML = '';
+    CAMPAIGN_LEVELS.forEach((lvl, idx) => {
+      const done = this.completedLevels.has(lvl.id);
+      const tile = document.createElement('button');
+      tile.className = 'level-tile';
+      if (idx === this.currentLevelIndex) tile.classList.add('current');
+      if (done) tile.classList.add('completed');
+      tile.innerHTML = `
+        <div class="level-tile-head">
+          <span class="level-tile-chapter">${lvl.chapter}</span>
+          <span class="level-tile-check">${done ? '✓' : ''}</span>
+        </div>
+        <div class="level-tile-title">${lvl.title}</div>
+        <div class="level-tile-sub">${lvl.subtitle}</div>
+      `;
+      tile.addEventListener('click', () => {
+        this.loadLevel(idx);
+        this.el.levelModal.classList.add('hidden');
+      });
+      grid.appendChild(tile);
+    });
+    this.el.levelModal.classList.remove('hidden');
+  }
+
+  _openJsonModal(mode) {
+    if (mode === 'export') {
+      this.el.jsonModalTitle.textContent = 'Export Machine Blueprint JSON';
+      this.el.jsonTextarea.value = serializeBlueprint(this.runner.getBlueprint(), {
+        name: 'Unsolid Contraption',
+      });
+      this.el.btnJsonApply.classList.add('hidden');
+    } else {
+      this.el.jsonModalTitle.textContent = 'Import Machine Blueprint JSON';
+      this.el.jsonTextarea.value = '';
+      this.el.btnJsonApply.classList.remove('hidden');
+    }
+    this.el.jsonModal.classList.remove('hidden');
+  }
+
+  _togglePlay() {
+    if (this.verifier.isRunning) {
+      this.verifier.cancel();
+      return;
+    }
+    const running = this.runner.togglePlay();
+    this._updatePlayButton(running);
+  }
+
+  _resetMachine() {
+    this.verifier.cancel();
+    this.runner.reset();
+    this._updatePlayButton(false);
+    this.el.statusDot.className = 'status-dot idle';
+    this.el.statusText.textContent = 'Reset to upright state';
+  }
+
+  async _runVerification() {
+    if (this.mode !== 'campaign') return;
+    if (this.verifier.isRunning) {
+      this.verifier.cancel();
+      return;
+    }
+
+    const lvl = CAMPAIGN_LEVELS[this.currentLevelIndex];
+    const states = lvl.testCases.map(() => 'idle');
+    this._renderTestCases(lvl, states);
+    this.el.victoryBanner.classList.add('hidden');
+    this.el.statusDot.className = 'status-dot verifying';
+    this.el.statusText.textContent = `Testing ${lvl.title}…`;
+
+    await this.verifier.verifyLevel(lvl, {
+      onCaseStart: (i, tc) => {
+        states[i] = 'running';
+        this._renderTestCases(lvl, states);
+        this.el.statusText.textContent = `Testing case ${i + 1}/${lvl.testCases.length}: ${tc.name}`;
+      },
+      onCaseResult: (i, res) => {
+        states[i] = res.passed ? 'pass' : 'fail';
+        this._renderTestCases(lvl, states);
+      },
+      onComplete: (allPassed) => {
+        this._updatePlayButton(false);
+        if (allPassed) {
+          this.completedLevels.add(lvl.id);
+          this._saveCompleted();
+          this.el.statusDot.className = 'status-dot running';
+          this.el.statusText.textContent = `${lvl.title} verified!`;
+          this.el.victoryText.textContent =
+            this.currentLevelIndex === CAMPAIGN_LEVELS.length - 1
+              ? 'You built every mechanism from a single spark to Turing control flow! Explore Sandbox Mode to invent your own universal machines.'
+              : 'All truth-table cases passed cleanly in 3D physics!';
+          this.el.btnNextLevel.textContent =
+            this.currentLevelIndex === CAMPAIGN_LEVELS.length - 1 ? 'Open Sandbox →' : 'Next Level →';
+          this.el.victoryBanner.classList.remove('hidden');
+        } else {
+          this.el.statusDot.className = 'status-dot idle';
+          this.el.statusText.textContent = 'Some test cases failed — adjust & retry!';
+          this.showToast('Not quite yet — check the highlighted truth-table row!');
+        }
+      },
+    });
+  }
+
+  _syncEditorUI() {
+    this.el.btnToolPlace.classList.toggle('active', this.editor.tool === 'place');
+    this.el.btnToolBrush.classList.toggle('active', this.editor.tool === 'brush');
+    this.el.btnDeleteMode.classList.toggle('active', this.editor.tool === 'erase');
+
+    const cards = this.el.partList.querySelectorAll('.part-card');
+    cards.forEach((c) => {
+      c.classList.toggle('selected', c.dataset.type === this.editor.selectedType);
+    });
+  }
+
+  _updatePlayButton(running) {
+    this.el.btnPlay.classList.toggle('running', running);
+    this.el.btnPlay.querySelector('.icon').textContent = running ? '⏸' : '▶';
+    this.el.btnPlay.querySelector('.label').textContent = running ? 'Pause' : 'Play';
+  }
+
+  _updateMetrics(m) {
+    this.el.metricParts.textContent = String(m.parts);
+    this.el.metricToppled.textContent = String(m.toppled);
+    this.el.metricBells.textContent = String(m.bells);
+    this.el.metricTime.textContent = `${m.simTime.toFixed(2)}s`;
+
+    if (!this.verifier.isRunning) {
+      this._updatePlayButton(m.running);
+      this.el.statusDot.className = `status-dot ${m.running ? 'running' : 'idle'}`;
+      if (m.running) {
+        this.el.statusText.textContent = 'Simulating 3D physics… (click Pushers to pulse)';
+      }
+    }
+  }
+
+  showToast(message) {
+    this.el.toast.textContent = message;
+    this.el.toast.classList.remove('hidden');
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      this.el.toast.classList.add('hidden');
+    }, 2800);
+  }
+}
