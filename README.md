@@ -9,11 +9,17 @@
   A 3D Three.js physics sandbox and guided puzzle campaign teaching the essence of computing through Turing-equivalent, domino-centric Rube-Goldberg machines.
 </p>
 
+<p align="center">
+  <a href="https://unsolid.vercel.app/"><strong>▶ Play Live at unsolid.vercel.app</strong></a>
+</p>
+
 ---
 
 ## Quick Start
 
-Zero build step and no Node.js required — serve the directory with Python 3 and open it in any modern browser:
+Play directly in your browser at **[https://unsolid.vercel.app/](https://unsolid.vercel.app/)**.
+
+To run locally (zero build step and no Node.js required), serve the directory with Python 3:
 
 ```bash
 python3 -m http.server 8000

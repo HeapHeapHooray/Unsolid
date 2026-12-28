@@ -237,6 +237,7 @@ html, body, #app {
   cursor: pointer;
   display: inline-grid;
   place-items: center;
+  text-decoration: none;
   transition: all 0.14s ease;
   font-family: var(--font-sans);
 }
