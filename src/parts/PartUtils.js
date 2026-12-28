@@ -50,10 +50,179 @@ export function syncMeshToBody(mesh, body) {
  */
 const _tmpQ = new THREE.Quaternion();
 const _tmpUp = new THREE.Vector3();
+const _tmpAxis = new THREE.Vector3();
 export function getBodyUpDot(body) {
   _tmpQ.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
   _tmpUp.set(0, 1, 0).applyQuaternion(_tmpQ);
   return _tmpUp.y;
+}
+
+/**
+ * Preserves kinetic energy along a domino's actual instantaneous fall direction
+ * once it has genuinely tipped past unstable equilibrium (> 15 deg) and before
+ * hitting the floor (< 74 deg), preventing solver/friction dissipation from
+ * stalling long chains, curves, splitters, bridges, or oscillators.
+ */
+export function applyKineticPreservation(body, targetOmega = 7.4) {
+  _tmpQ.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+  _tmpUp.set(0, 1, 0).applyQuaternion(_tmpQ);
+  const upY = _tmpUp.y;
+  // Only assist tiles that are genuinely falling (15 deg .. 74 deg tilt)
+  if (upY >= 0.965 || upY <= 0.28) return;
+
+  // Instantaneous horizontal toppling axis = WORLD_UP x localUp
+  _tmpAxis.crossVectors(WORLD_UP, _tmpUp);
+  const axisLen = _tmpAxis.length();
+  if (axisLen < 1e-4) return;
+  _tmpAxis.divideScalar(axisLen);
+
+  // Current angular speed along the fall axis
+  const curOmega =
+    body.angularVelocity.x * _tmpAxis.x +
+    body.angularVelocity.y * _tmpAxis.y +
+    body.angularVelocity.z * _tmpAxis.z;
+
+  if (curOmega < targetOmega) {
+    const boost = Math.min(targetOmega - curOmega, 2.2);
+    body.angularVelocity.x += _tmpAxis.x * boost;
+    body.angularVelocity.y += _tmpAxis.y * boost;
+    body.angularVelocity.z += _tmpAxis.z * boost;
+  }
+}
+
+/**
+ * Keeps a domino locked upright and immune to floor/baseplate jitter until
+ * explicitly struck by an actively moving pusher, marble, hammer, or falling domino.
+ *
+ * - Face strikes (|dotFwd| >= 0.45) tip the domino cleanly along its facing axis.
+ * - Lateral strikes (|dotFwd| < 0.45) push a free domino strictly laterally (not forward),
+ *   and are ignored on one-way hinged dominoes.
+ * - When forwardOnly=true (Hinged Domino diode), only forward strikes along +localZ trigger it.
+ */
+export function attachArmGuard(body, uprightPos, uprightQuat, {
+  strikeImpulse = 2.4,
+  forwardOnly = false,
+  canUnarm = null,
+} = {}) {
+  const state = { armed: true };
+  body.userData = { ...(body.userData || {}), isDomino: true, armed: true };
+
+  // Precompute this domino's upright local +Z (forward) and +X (lateral) axes in XZ plane
+  const _uQ = new THREE.Quaternion(uprightQuat.x, uprightQuat.y, uprightQuat.z, uprightQuat.w);
+  const _fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(_uQ);
+  const fwdLen = Math.hypot(_fwd.x, _fwd.z) || 1;
+  const fwdX = _fwd.x / fwdLen;
+  const fwdZ = _fwd.z / fwdLen;
+  const latX = fwdZ;
+  const latZ = -fwdX;
+
+  function lockUpright() {
+    body.position.set(uprightPos.x, uprightPos.y, uprightPos.z);
+    body.quaternion.copy(uprightQuat);
+    body.velocity.set(0, 0, 0);
+    body.angularVelocity.set(0, 0, 0);
+    body.force.set(0, 0, 0);
+    body.torque.set(0, 0, 0);
+  }
+
+  function unarm(dirX = 0, dirZ = 0, impulseMag = strikeImpulse) {
+    if (!state.armed) return false;
+    state.armed = false;
+    body.userData.armed = false;
+    if (impulseMag > 0 && (dirX !== 0 || dirZ !== 0)) {
+      const len = Math.hypot(dirX, dirZ) || 1;
+      const nx = dirX / len;
+      const nz = dirZ / len;
+      body.applyImpulse(
+        new CANNON.Vec3(nx * impulseMag, 0.04, nz * impulseMag),
+        new CANNON.Vec3(0, 0.32, 0)
+      );
+    }
+    return true;
+  }
+
+  function rearm() {
+    state.armed = true;
+    body.userData.armed = true;
+    lockUpright();
+  }
+
+  body.addEventListener('collide', (e) => {
+    if (!state.armed) return;
+    if (canUnarm && !canUnarm()) return;
+    const other = e.body;
+    if (!other) return;
+    const oud = other.userData || {};
+
+    // Ignore ground plane, baseplates, bridge stairs, walls, and stationary upright dominoes
+    if (oud.isStructure) return;
+    if (oud.isDomino && oud.armed) return;
+
+    const speedSq = other.velocity.lengthSquared() + other.angularVelocity.lengthSquared() * 0.25;
+    if (oud.isStriker) {
+      if (speedSq < 0.18) return;
+    } else if (oud.isDomino) {
+      if (speedSq < 0.28 && getBodyUpDot(other) > 0.94) return;
+    } else if (speedSq < 0.45) {
+      return;
+    }
+
+    // Compute actual strike direction from the impacting body's moving upper half (v + w x up*0.45)
+    // so diagonal falling dominoes retain their true travel direction even as their CoM moves!
+    _tmpQ.set(other.quaternion.x, other.quaternion.y, other.quaternion.z, other.quaternion.w);
+    _tmpUp.set(0, 0.45, 0).applyQuaternion(_tmpQ);
+    const tipVx = other.velocity.x + (other.angularVelocity.y * _tmpUp.z - other.angularVelocity.z * _tmpUp.y);
+    const tipVz = other.velocity.z + (other.angularVelocity.x * _tmpUp.y - other.angularVelocity.y * _tmpUp.x);
+    const tipLen = Math.hypot(tipVx, tipVz);
+
+    const posDx = body.position.x - other.position.x;
+    const posDz = body.position.z - other.position.z;
+    const posLen = Math.hypot(posDx, posDz);
+
+    // Prefer true strike velocity when significant; fall back to center-to-center vector
+    let nx, nz;
+    if (tipLen > 0.45) {
+      nx = tipVx / tipLen;
+      nz = tipVz / tipLen;
+    } else if (posLen > 1e-4) {
+      nx = posDx / posLen;
+      nz = posDz / posLen;
+    } else {
+      return;
+    }
+
+    const dotVelFwd = tipLen > 0.45 ? (tipVx / tipLen) * fwdX + (tipVz / tipLen) * fwdZ : -9;
+    const dotPosFwd = posLen > 1e-4 ? (posDx / posLen) * fwdX + (posDz / posLen) * fwdZ : -9;
+    const dotFwd = nx * fwdX + nz * fwdZ;
+    const dotLat = nx * latX + nz * latZ;
+
+    // One-way diode (Hinged Domino): accepts forward & diagonal hits while blocking backward waves!
+    if (forwardOnly) {
+      if (Math.max(dotVelFwd, dotPosFwd) < 0.12) return;
+      unarm(fwdX, fwdZ, strikeImpulse);
+      return;
+    }
+
+    // Free domino: forward/diagonal hits tip along facing axis; near-90 deg T-bones tip laterally!
+    if (Math.abs(dotFwd) >= 0.25) {
+      const sign = dotFwd >= 0 ? 1 : -1;
+      unarm(fwdX * sign, fwdZ * sign, strikeImpulse);
+    } else {
+      const sign = dotLat >= 0 ? 1 : -1;
+      unarm(latX * sign, latZ * sign, strikeImpulse * 1.45);
+    }
+  });
+
+  return {
+    get armed() {
+      return state.armed;
+    },
+    lockIfArmed() {
+      if (state.armed) lockUpright();
+    },
+    unarm,
+    rearm,
+  };
 }
 
 /**
@@ -141,8 +310,8 @@ export function createDominoBody(physics, part, {
   const body = new CANNON.Body({
     mass,
     material: physics.materials.domino,
-    linearDamping: 0.05,
-    angularDamping: 0.08,
+    linearDamping: 0.015,
+    angularDamping: 0.02,
   });
   body.addShape(new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2)));
   body.position.set(pos.x, pos.y, pos.z);
@@ -172,6 +341,7 @@ export function createStaticBox(physics, part, {
     mass: 0,
     material: material || physics.materials.mechanism,
   });
+  body.userData = { isStructure: true };
   body.addShape(new CANNON.Box(new CANNON.Vec3(sx / 2, sy / 2, sz / 2)));
   body.position.set(pos.x, pos.y, pos.z);
   body.quaternion.copy(quat);

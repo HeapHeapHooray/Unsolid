@@ -8,6 +8,8 @@ import {
   localToWorldQuat,
   syncMeshToBody,
   getBodyUpDot,
+  applyKineticPreservation,
+  attachArmGuard,
   createDominoMesh,
   createDominoBody,
   createStaticBox,
@@ -86,6 +88,7 @@ export function createPusherPart(data, ctx) {
     type: CANNON.Body.KINEMATIC,
     material: physics.materials.mechanism,
   });
+  plungerBody.userData = { isStriker: true };
   plungerBody.addShape(new CANNON.Box(new CANNON.Vec3(0.2, 0.22, 0.16)));
   const restPos = localToWorldPos(data, 0, 0.55, 0.42);
   plungerBody.position.set(restPos.x, restPos.y, restPos.z);
@@ -145,12 +148,12 @@ export function createPusherPart(data, ctx) {
         }
       }
 
-      const curZ = 0.42 + ext * 0.54;
+      const curZ = 0.40 + ext * 0.62;
       const p = localToWorldPos(data, 0, 0.55, curZ);
       plungerBody.position.set(p.x, p.y, p.z);
       const fwd = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 0, 0, speedAlongZ);
       plungerBody.velocity.set(fwd.x, 0, fwd.z);
-      plungerGroup.position.z = 0.34 + ext * 0.54;
+      plungerGroup.position.z = 0.32 + ext * 0.62;
     },
     syncVisuals() {},
   };
@@ -226,6 +229,7 @@ export function createBellPart(data, ctx) {
     mass: 0,
     material: physics.materials.mechanism,
   });
+  sensorBody.userData = { isStructure: true };
   sensorBody.addShape(new CANNON.Cylinder(0.32, 0.32, 0.92, 12));
   sensorBody.position.set(data.x, 0.52, data.z);
   physics.addBody(sensorBody);
@@ -242,7 +246,7 @@ export function createBellPart(data, ctx) {
 
   sensorBody.addEventListener('collide', (e) => {
     const other = e.body;
-    if (!other || other.mass <= 0) return;
+    if (!other || other.mass <= 0 || other.userData?.armed) return;
     const speed = other.velocity.length() + other.angularVelocity.length() * 0.45;
     if (speed < 0.75) return;
     if (currentSimTime - lastHitTime < 0.36) return;
@@ -331,9 +335,9 @@ export function createMarbleChutePart(data, ctx) {
   legFront.position.set(0, 0.13, 1.32);
   frame.add(legBack, legFront);
 
-  // Small brass release gate pin at top of chute
-  const gatePin = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.26, 0.06), MATERIALS.copper);
-  gatePin.position.set(0, 1.28, -1.12);
+  // Small brass release gate pin at top of chute (both visual and real kinematic stopper!)
+  const gatePin = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, 0.08), MATERIALS.copper);
+  gatePin.position.set(0, 1.32, -0.98);
   frame.add(gatePin);
 
   root.add(frame);
@@ -344,38 +348,59 @@ export function createMarbleChutePart(data, ctx) {
     lx: 0, ly: chuteMidY, lz: 0, sx: 0.56, sy: 0.08, sz: chuteLen, extraX: slopeAngle,
   }));
   bodies.push(createStaticBox(physics, data, {
-    lx: -0.26, ly: chuteMidY + 0.10, lz: 0, sx: 0.06, sy: 0.22, sz: chuteLen, extraX: slopeAngle,
+    lx: -0.26, ly: chuteMidY + 0.12, lz: 0, sx: 0.06, sy: 0.26, sz: chuteLen, extraX: slopeAngle,
   }));
   bodies.push(createStaticBox(physics, data, {
-    lx: 0.26, ly: chuteMidY + 0.10, lz: 0, sx: 0.06, sy: 0.22, sz: chuteLen, extraX: slopeAngle,
+    lx: 0.26, ly: chuteMidY + 0.12, lz: 0, sx: 0.06, sy: 0.26, sz: chuteLen, extraX: slopeAngle,
   }));
   // Backstop behind the perched marble
   bodies.push(createStaticBox(physics, data, {
-    lx: 0, ly: 1.38, lz: -1.52, sx: 0.56, sy: 0.35, sz: 0.08,
+    lx: 0, ly: 1.40, lz: -1.52, sx: 0.56, sy: 0.38, sz: 0.08,
   }));
 
-  // Release trigger domino at z = -1.92 & output domino at z = +1.92
+  // Kinematic release gate holding the live dynamic steel marble until triggered!
+  const gatePinBody = new CANNON.Body({
+    mass: 0,
+    type: CANNON.Body.KINEMATIC,
+    material: physics.materials.mechanism,
+  });
+  gatePinBody.userData = { isStructure: true };
+  gatePinBody.addShape(new CANNON.Box(new CANNON.Vec3(0.22, 0.16, 0.05)));
+  const pinClosedPos = localToWorldPos(data, 0, 1.32, -0.98);
+  const pinOpenPos = localToWorldPos(data, 0, 2.8, -0.98);
+  gatePinBody.position.set(pinClosedPos.x, pinClosedPos.y, pinClosedPos.z);
+  gatePinBody.quaternion.copy(localToWorldQuat(data));
+  physics.addBody(gatePinBody);
+  bodies.push(gatePinBody);
+
+  // Release trigger domino at z = -1.92 & output domino at z = +1.88
   const inMesh = createDominoMesh({ color: '#faf6ee', accentColor: '#c96c38' });
   const outMesh = createDominoMesh({ color: '#faf6ee', accentColor: '#c96c38' });
   root.add(inMesh, outMesh);
 
+  const inPos = localToWorldPos(data, 0, DOMINO_H / 2, -1.92);
+  const outPos = localToWorldPos(data, 0, DOMINO_H / 2, 1.88);
+  const qChute = localToWorldQuat(data);
   const inBody = createDominoBody(physics, data, { lx: 0, ly: DOMINO_H / 2, lz: -1.92 });
-  const outBody = createDominoBody(physics, data, { lx: 0, ly: DOMINO_H / 2, lz: 1.92 });
+  const outBody = createDominoBody(physics, data, { lx: 0, ly: DOMINO_H / 2, lz: 1.88 });
+  const inGuard = attachArmGuard(inBody, inPos, qChute);
+  const outGuard = attachArmGuard(outBody, outPos, qChute);
   bodies.push(inBody, outBody);
 
-  // Steel marble perched at top of chute
+  // Always-dynamic steel marble perched against the brass release gate pin!
   const marbleRadius = 0.20;
   const marbleMesh = new THREE.Mesh(new THREE.SphereGeometry(marbleRadius, 20, 20), MATERIALS.steel);
   marbleMesh.castShadow = true;
   root.add(marbleMesh);
 
-  const marblePos = localToWorldPos(data, 0, 1.38, -1.28);
+  const marblePos = localToWorldPos(data, 0, 1.38, -1.24);
   const marbleBody = new CANNON.Body({
-    mass: 0, // Held frozen by the brass release pin until trigger domino falls!
+    mass: 2.2,
     material: physics.materials.marble,
-    linearDamping: 0.02,
-    angularDamping: 0.02,
+    linearDamping: 0.015,
+    angularDamping: 0.015,
   });
+  marbleBody.userData = { isStriker: true };
   marbleBody.addShape(new CANNON.Sphere(marbleRadius));
   marbleBody.position.set(marblePos.x, marblePos.y, marblePos.z);
   physics.addBody(marbleBody);
@@ -400,31 +425,38 @@ export function createMarbleChutePart(data, ctx) {
     data,
     root,
     bodies,
-    stepPhysics() {
-      if (!inToppled && getBodyUpDot(inBody) < 0.84) {
+    stepPhysics(_dt, _simTime, opts) {
+      inGuard.lockIfArmed();
+      outGuard.lockIfArmed();
+      if (opts?.preserveEnergy) {
+        if (!inGuard.armed) applyKineticPreservation(inBody, 7.6);
+        if (!outGuard.armed) applyKineticPreservation(outBody, 7.6);
+      }
+      if (!inToppled && !inGuard.armed && getBodyUpDot(inBody) < 0.84) {
         inToppled = true;
         inGlow = 1.0;
         audio?.playDominoClack(0.75, 1.0);
         callbacks?.onDominoToppled?.(data.id);
       }
-      if (!outToppled && getBodyUpDot(outBody) < 0.84) {
+      if (!outToppled && !outGuard.armed && getBodyUpDot(outBody) < 0.84) {
         outToppled = true;
         outGlow = 1.0;
         audio?.playDominoClack(0.82, 0.94);
         callbacks?.onDominoToppled?.(data.id);
       }
 
-      if (!released && getBodyUpDot(inBody) < 0.78) {
+      if (!released && !inGuard.armed && getBodyUpDot(inBody) < 0.88) {
         released = true;
         gatePin.visible = false;
-        // Release steel marble into full dynamic gravity roll + gentle nudge!
-        marbleBody.mass = 2.2;
-        marbleBody.type = CANNON.Body.DYNAMIC;
-        marbleBody.updateMassProperties();
+        gatePinBody.position.set(pinOpenPos.x, pinOpenPos.y, pinOpenPos.z);
         const fwd = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 0, 0, 1);
-        marbleBody.velocity.set(fwd.x * 2.2, 0, fwd.z * 2.2);
+        marbleBody.velocity.set(fwd.x * 2.8, 0, fwd.z * 2.8);
         audio?.playMarbleImpact();
       }
+    },
+    postPhysics() {
+      inGuard.lockIfArmed();
+      outGuard.lockIfArmed();
     },
     syncVisuals(dt) {
       syncMeshToBody(inMesh, inBody);

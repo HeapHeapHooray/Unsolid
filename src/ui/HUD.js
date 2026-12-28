@@ -49,6 +49,7 @@ export class HUD {
       btnReset: document.getElementById('btn-reset'),
       btnVerify: document.getElementById('btn-verify'),
       speedBtns: [...document.querySelectorAll('.speed-btn')],
+      btnPreserveEnergy: document.getElementById('btn-preserve-energy'),
       btnTopView: document.getElementById('btn-topview'),
       btnMute: document.getElementById('btn-mute'),
 
@@ -119,6 +120,12 @@ export class HUD {
         this.runner.setSpeed(speed);
         this.el.speedBtns.forEach((b) => b.classList.toggle('active', b === btn));
       });
+    });
+
+    this.el.btnPreserveEnergy.addEventListener('click', () => {
+      const enabled = this.runner.togglePreserveEnergy();
+      this.el.btnPreserveEnergy.classList.toggle('active', enabled);
+      this.showToast(enabled ? 'Preserve Kinetic Energy: ON' : 'Preserve Kinetic Energy: OFF (raw friction)');
     });
 
     this.el.btnTopView.addEventListener('click', () => {
@@ -274,6 +281,31 @@ export class HUD {
         this.el.btnMute.textContent = muted ? '🔇' : '🔊';
         break;
       }
+      case 'e': {
+        this.el.btnPreserveEnergy.click();
+        break;
+      }
+      case '[':
+      case '-': {
+        this._stepSpeed(-1);
+        break;
+      }
+      case ']':
+      case '=':
+      case '+': {
+        this._stepSpeed(1);
+        break;
+      }
+    }
+  }
+
+  _stepSpeed(delta) {
+    const idx = this.el.speedBtns.findIndex((b) => b.classList.contains('active'));
+    const nextIdx = Math.max(0, Math.min(this.el.speedBtns.length - 1, (idx === -1 ? 1 : idx) + delta));
+    const btn = this.el.speedBtns[nextIdx];
+    if (btn) {
+      btn.click();
+      this.showToast(`Speed: ${btn.dataset.speed}×`);
     }
   }
 

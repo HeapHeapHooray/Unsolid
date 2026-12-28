@@ -17,6 +17,7 @@ export class MachineRunner {
 
     this.running = false;
     this.speed = 1.0;
+    this.preserveEnergy = true;
     this.simTime = 0;
     this.accumulator = 0;
 
@@ -144,6 +145,15 @@ export class MachineRunner {
     this.speed = mult;
   }
 
+  setPreserveEnergy(enabled) {
+    this.preserveEnergy = Boolean(enabled);
+  }
+
+  togglePreserveEnergy() {
+    this.preserveEnergy = !this.preserveEnergy;
+    return this.preserveEnergy;
+  }
+
   /**
    * Advances simulation by a real-time frame delta (scaled by speed multiplier).
    */
@@ -151,9 +161,9 @@ export class MachineRunner {
     const clampedDt = Math.min(realDt, 0.05);
     if (this.running) {
       this.accumulator += clampedDt * this.speed;
-      // Cap sub-steps per frame so fast-forward never freezes the browser
+      // Scale sub-step budget with speed multiplier so 4x-16x run at full speed
       let steps = 0;
-      const maxSteps = 16;
+      const maxSteps = Math.min(160, Math.max(24, Math.ceil(this.speed * 8)));
       while (this.accumulator >= FIXED_DT && steps < maxSteps) {
         this.stepOnce(FIXED_DT);
         this.accumulator -= FIXED_DT;
@@ -176,10 +186,14 @@ export class MachineRunner {
    */
   stepOnce(dt = FIXED_DT) {
     this.simTime += dt;
+    const stepOpts = { preserveEnergy: this.preserveEnergy };
     for (const inst of this.instances) {
-      inst.stepPhysics?.(dt, this.simTime);
+      inst.stepPhysics?.(dt, this.simTime, stepOpts);
     }
     this.physics.step(dt);
+    for (const inst of this.instances) {
+      inst.postPhysics?.();
+    }
   }
 
   getBellCounts() {

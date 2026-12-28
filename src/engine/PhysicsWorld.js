@@ -41,10 +41,10 @@ export class PhysicsWorld {
       contactEquationRelaxation: 3,
     }));
 
-    // Crisp domino-to-domino transfer
+    // Crisp low-friction domino-to-domino transfer so faces glide instead of binding
     this.world.addContactMaterial(new CANNON.ContactMaterial(domino, domino, {
-      friction: 0.24,
-      restitution: 0.14,
+      friction: 0.05,
+      restitution: 0.28,
       contactEquationStiffness: 1e7,
       contactEquationRelaxation: 3,
     }));
@@ -75,6 +75,7 @@ export class PhysicsWorld {
       mass: 0,
       material: this.materials.ground,
     });
+    this.groundBody.userData = { isStructure: true };
     this.groundBody.addShape(new CANNON.Plane());
     this.groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
     this.world.addBody(this.groundBody);

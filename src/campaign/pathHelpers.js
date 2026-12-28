@@ -1,4 +1,4 @@
-import { DOMINO_SPACING } from '../parts/PartUtils.js';
+const DEFAULT_SPACING = 0.48;
 
 let _seq = 1;
 function mkId(prefix) {
@@ -6,70 +6,74 @@ function mkId(prefix) {
   return `${prefix}_${_seq}`;
 }
 
-/**
- * Generates an evenly spaced straight line of dominoes from (x1, z1) to (x2, z2).
- */
-export function dominoLine(x1, z1, x2, z2, {
+function sampleDenseCurve(curve, {
   type = 'domino',
-  spacing = DOMINO_SPACING,
-  locked = false,
-  includeEnd = true,
-  props = {},
-} = {}) {
-  const dx = x2 - x1;
-  const dz = z2 - z1;
-  const dist = Math.hypot(dx, dz);
-  if (dist < 0.01) return [];
-  const rot = Math.atan2(dx, dz);
-  const count = Math.max(1, Math.round(dist / spacing));
-  const out = [];
-  const limit = includeEnd ? count : count - 1;
-  for (let i = 0; i <= limit; i++) {
-    const t = count === 0 ? 0 : i / count;
-    out.push({
-      id: mkId(type),
-      type,
-      x: Number((x1 + dx * t).toFixed(3)),
-      z: Number((z1 + dz * t).toFixed(3)),
-      rotation: Number(rot.toFixed(4)),
-      locked,
-      props: { ...props },
-    });
-  }
-  return out;
-}
-
-/**
- * Generates a smooth arc of dominoes centered at (cx, cz) with radius r,
- * sweeping from startAngle to endAngle (0 = +X, PI/2 = +Z).
- */
-export function dominoArc(cx, cz, radius, startAngle, endAngle, {
-  type = 'domino',
-  spacing = DOMINO_SPACING,
+  spacing = DEFAULT_SPACING,
   locked = false,
   includeStart = true,
   includeEnd = true,
   props = {},
 } = {}) {
-  const arcLen = Math.abs(endAngle - startAngle) * radius;
-  const steps = Math.max(2, Math.round(arcLen / spacing));
-  const dir = endAngle >= startAngle ? 1 : -1;
+  const cumLen = [0];
+  for (let i = 1; i < curve.length; i++) {
+    const d = Math.hypot(curve[i][0] - curve[i - 1][0], curve[i][1] - curve[i - 1][1]);
+    cumLen.push(cumLen[i - 1] + d);
+  }
+  const totalLen = cumLen[cumLen.length - 1];
+  if (totalLen < 0.001) return [];
+
+  // Prevent overlapping double-spawns on very short spans
+  if (totalLen < spacing * 0.68) {
+    const pStart = curve[0];
+    const pEnd = curve[curve.length - 1];
+    const mx = (pStart[0] + pEnd[0]) / 2;
+    const mz = (pStart[1] + pEnd[1]) / 2;
+    const rot = Math.atan2(pEnd[0] - pStart[0], pEnd[1] - pStart[1]);
+    return [{
+      id: mkId(type),
+      type,
+      x: Number(mx.toFixed(3)),
+      z: Number(mz.toFixed(3)),
+      rotation: Number(rot.toFixed(4)),
+      locked,
+      props: { ...props },
+    }];
+  }
+
+  function sampleAt(dist) {
+    const clamped = Math.max(0, Math.min(totalLen, dist));
+    let lo = 0;
+    let hi = cumLen.length - 1;
+    while (lo < hi - 1) {
+      const mid = (lo + hi) >> 1;
+      if (cumLen[mid] <= clamped) lo = mid;
+      else hi = mid;
+    }
+    const segLen = cumLen[hi] - cumLen[lo];
+    const t = segLen > 1e-6 ? (clamped - cumLen[lo]) / segLen : 0;
+    return [
+      curve[lo][0] + (curve[hi][0] - curve[lo][0]) * t,
+      curve[lo][1] + (curve[hi][1] - curve[lo][1]) * t,
+    ];
+  }
+
+  const count = Math.max(1, Math.round(totalLen / spacing));
   const out = [];
-  for (let i = 0; i <= steps; i++) {
-    if (i === 0 && !includeStart) continue;
-    if (i === steps && !includeEnd) continue;
-    const a = startAngle + ((endAngle - startAngle) * i) / steps;
-    const x = cx + Math.cos(a) * radius;
-    const z = cz + Math.sin(a) * radius;
-    // Tangent along travel direction
-    const tx = -Math.sin(a) * dir;
-    const tz = Math.cos(a) * dir;
-    const rot = Math.atan2(tx, tz);
+  const startIdx = includeStart ? 0 : 1;
+  const endIdx = includeEnd ? count : count - 1;
+
+  for (let i = startIdx; i <= endIdx; i++) {
+    const s = (i / count) * totalLen;
+    const p = sampleAt(s);
+    const pBack = sampleAt(Math.max(0, s - 0.12));
+    const pFwd = sampleAt(Math.min(totalLen, s + 0.12));
+    const rot = Math.atan2(pFwd[0] - pBack[0], pFwd[1] - pBack[1]);
+
     out.push({
       id: mkId(type),
       type,
-      x: Number(x.toFixed(3)),
-      z: Number(z.toFixed(3)),
+      x: Number(p[0].toFixed(3)),
+      z: Number(p[1].toFixed(3)),
       rotation: Number(rot.toFixed(4)),
       locked,
       props: { ...props },
@@ -79,73 +83,99 @@ export function dominoArc(cx, cz, radius, startAngle, endAngle, {
 }
 
 /**
- * Generates a smooth polyline with rounded corners (so domino waves turn cleanly!).
+ * Generates an evenly spaced straight line of dominoes from (x1, z1) to (x2, z2).
+ */
+export function dominoLine(x1, z1, x2, z2, opts = {}) {
+  return sampleDenseCurve([[x1, z1], [x2, z2]], opts);
+}
+
+/**
+ * Generates a smooth cubic Bezier S-curve of dominoes from p0 to p3 with control handles p1, p2.
+ */
+export function dominoBezier(p0, p1, p2, p3, opts = {}) {
+  const curve = [];
+  const steps = 80;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    const x = u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0];
+    const z = u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1];
+    curve.push([x, z]);
+  }
+  return sampleDenseCurve(curve, opts);
+}
+
+/**
+ * Generates a smooth polyline with true constant-curvature circular-arc corner fillets
+ * so domino waves take every 90-degree turn cleanly (<= 20 deg/step) and hit exact endpoints!
  */
 export function dominoPath(points, {
-  type = 'domino',
-  spacing = DOMINO_SPACING,
-  locked = false,
-  props = {},
+  filletRadius = 1.8,
+  ...rest
 } = {}) {
-  if (points.length < 2) return [];
-  // Resample polyline at uniform arc-length intervals with subtle corner rounding
-  const dense = [];
-  for (let i = 0; i < points.length - 1; i++) {
-    const [x1, z1] = points[i];
-    const [x2, z2] = points[i + 1];
-    const segLen = Math.hypot(x2 - x1, z2 - z1);
-    const n = Math.max(2, Math.ceil(segLen / 0.12));
-    for (let j = 0; j < n; j++) {
-      const t = j / n;
-      dense.push([x1 + (x2 - x1) * t, z1 + (z2 - z1) * t]);
+  if (!points || points.length < 2) return [];
+  const n = points.length;
+  const curve = [points[0]];
+
+  for (let i = 1; i < n - 1; i++) {
+    const prev = points[i - 1];
+    const curr = points[i];
+    const next = points[i + 1];
+
+    let u1x = prev[0] - curr[0];
+    let u1z = prev[1] - curr[1];
+    const len1 = Math.hypot(u1x, u1z);
+
+    let u2x = next[0] - curr[0];
+    let u2z = next[1] - curr[1];
+    const len2 = Math.hypot(u2x, u2z);
+
+    if (len1 < 0.01 || len2 < 0.01) continue;
+    u1x /= len1;
+    u1z /= len1;
+    u2x /= len2;
+    u2z /= len2;
+
+    const dot = Math.max(-1, Math.min(1, u1x * u2x + u1z * u2z));
+    const angle = Math.acos(dot);
+    if (angle > Math.PI - 0.05) {
+      curve.push(curr);
+      continue;
+    }
+
+    const halfAng = angle / 2;
+    const lim1 = len1 * (i === 1 ? 0.88 : 0.48);
+    const lim2 = len2 * (i === n - 2 ? 0.88 : 0.48);
+    const maxD = Math.min(lim1, lim2);
+    const R = Math.min(filletRadius, maxD * Math.tan(halfAng));
+    const d = R / Math.tan(halfAng);
+
+    const pA = [curr[0] + u1x * d, curr[1] + u1z * d];
+    const pB = [curr[0] + u2x * d, curr[1] + u2z * d];
+
+    const bx = u1x + u2x;
+    const bz = u1z + u2z;
+    const bLen = Math.hypot(bx, bz);
+    if (bLen < 1e-5) {
+      curve.push(curr);
+      continue;
+    }
+
+    const cx = curr[0] + (bx / bLen) * (R / Math.sin(halfAng));
+    const cz = curr[1] + (bz / bLen) * (R / Math.sin(halfAng));
+    const a1 = Math.atan2(pA[1] - cz, pA[0] - cx);
+    const a2 = Math.atan2(pB[1] - cz, pB[0] - cx);
+    const da = ((a2 - a1 + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+
+    const arcSteps = 18;
+    for (let s = 0; s <= arcSteps; s++) {
+      const a = a1 + da * (s / arcSteps);
+      curve.push([cx + Math.cos(a) * R, cz + Math.sin(a) * R]);
     }
   }
-  dense.push(points[points.length - 1]);
 
-  // Smooth interior points gently (Chaikin-style) so 90° turns curve gracefully for domino physics
-  let smoothed = dense;
-  for (let pass = 0; pass < 3; pass++) {
-    const next = [smoothed[0]];
-    for (let i = 1; i < smoothed.length - 1; i++) {
-      next.push([
-        smoothed[i - 1][0] * 0.25 + smoothed[i][0] * 0.5 + smoothed[i + 1][0] * 0.25,
-        smoothed[i - 1][1] * 0.25 + smoothed[i][1] * 0.5 + smoothed[i + 1][1] * 0.25,
-      ]);
-    }
-    next.push(smoothed[smoothed.length - 1]);
-    smoothed = next;
-  }
-
-  // Sample at exact DOMINO_SPACING
-  const sampled = [smoothed[0]];
-  let accum = 0;
-  for (let i = 1; i < smoothed.length; i++) {
-    const prev = smoothed[i - 1];
-    const cur = smoothed[i];
-    const d = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
-    accum += d;
-    if (accum >= spacing) {
-      sampled.push(cur);
-      accum = 0;
-    }
-  }
-
-  const out = [];
-  for (let i = 0; i < sampled.length; i++) {
-    const prev = sampled[Math.max(0, i - 1)];
-    const next = sampled[Math.min(sampled.length - 1, i + 1)];
-    const rot = Math.atan2(next[0] - prev[0], next[1] - prev[1]);
-    out.push({
-      id: mkId(type),
-      type,
-      x: Number(sampled[i][0].toFixed(3)),
-      z: Number(sampled[i][1].toFixed(3)),
-      rotation: Number(rot.toFixed(4)),
-      locked,
-      props: { ...props },
-    });
-  }
-  return out;
+  curve.push(points[n - 1]);
+  return sampleDenseCurve(curve, rest);
 }
 
 export function makePart(type, x, z, rotation = 0, { locked = false, props = {}, id = null } = {}) {

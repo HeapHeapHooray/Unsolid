@@ -10,6 +10,8 @@ import {
   localToWorldQuat,
   syncMeshToBody,
   getBodyUpDot,
+  applyKineticPreservation,
+  attachArmGuard,
   createDominoMesh,
   createDominoBody,
   createStaticBox,
@@ -45,23 +47,37 @@ export function createSplitterPart(data, ctx) {
   armR.rotation.y = 0.5;
   base.add(stem, armL, armR);
 
+  // Central brass divider fin between the two branches prevents cross-talk during 2-to-1 merges!
+  const dividerMesh = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.72, 0.78), MATERIALS.brass);
+  dividerMesh.position.set(0, 0.40, 0.34);
+  dividerMesh.castShadow = true;
+  base.add(dividerMesh);
+
   const arrow = createArrowChevron('#c56a2d', 0.62);
   arrow.position.set(0, 0.052, -0.74);
   base.add(arrow);
   root.add(base);
 
-  // Calibrated 5-domino Y assembly: wide entry tile reliably hits BOTH angled branches
+  // Calibrated 5-domino Y assembly: wide inner gap (0.24) + divider fin prevents branch cross-talk!
+  const resettable = Boolean(data.props?.resettable);
   const specs = [
-    { lx: 0, lz: -0.56, extraY: 0, width: 0.62 },
-    { lx: -0.32, lz: -0.02, extraY: -0.44, width: DOMINO_W },
-    { lx: 0.32, lz: -0.02, extraY: 0.44, width: DOMINO_W },
-    { lx: -0.56, lz: 0.52, extraY: 0, width: DOMINO_W },
-    { lx: 0.56, lz: 0.52, extraY: 0, width: DOMINO_W },
+    { lx: 0, lz: -0.54, extraY: 0, width: 0.72 },
+    { lx: -0.32, lz: -0.02, extraY: -0.26, width: 0.40 },
+    { lx: 0.32, lz: -0.02, extraY: 0.26, width: 0.40 },
+    { lx: -0.46, lz: 0.52, extraY: 0, width: 0.42 },
+    { lx: 0.46, lz: 0.52, extraY: 0, width: 0.42 },
   ];
 
   const tiles = specs.map((s) => {
-    const mesh = createDominoMesh({ width: s.width, color: '#f7f1e3', accentColor: '#c56a2d' });
+    const mesh = createDominoMesh({
+      width: s.width,
+      color: resettable ? '#e5b95c' : '#f7f1e3',
+      accentColor: resettable ? '#3a2c1c' : '#c56a2d',
+      metalness: resettable ? 0.42 : 0.06,
+    });
     root.add(mesh);
+    const uprightPos = localToWorldPos(data, s.lx, 0.045 + DOMINO_H / 2, s.lz);
+    const uprightQuat = localToWorldQuat(data, s.extraY);
     const body = createDominoBody(physics, data, {
       lx: s.lx,
       ly: 0.045 + DOMINO_H / 2,
@@ -69,31 +85,61 @@ export function createSplitterPart(data, ctx) {
       extraY: s.extraY,
       width: s.width,
     });
+    const guard = attachArmGuard(body, uprightPos, uprightQuat, { strikeImpulse: 2.6 });
     syncMeshToBody(mesh, body);
-    return { mesh, body, toppled: false, glow: 0 };
+    return { mesh, body, guard, uprightPos, uprightQuat, toppled: false, resetTimer: 0, glow: 0 };
   });
 
-  // Thin static baseplate collider
+  // Thin static baseplate + central divider fin collider
   const baseBody = createStaticBox(physics, data, { lx: 0, ly: 0.0225, lz: 0, sx: 1.72, sy: 0.045, sz: 1.72 });
+  const dividerBody = createStaticBox(physics, data, { lx: 0, ly: 0.40, lz: 0.34, sx: 0.08, sy: 0.72, sz: 0.78 });
 
   tagPartGroup(root, data.id);
   sceneGroup.add(root);
+
+  let groupIdleTimer = 0;
+  let anyToppled = false;
 
   return {
     id: data.id,
     type: 'splitter',
     data,
     root,
-    bodies: [baseBody, ...tiles.map((t) => t.body)],
-    stepPhysics() {
+    bodies: [baseBody, dividerBody, ...tiles.map((t) => t.body)],
+    stepPhysics(dt, _simTime, opts) {
+      let newlyToppled = false;
       for (const t of tiles) {
+        if (t.guard.armed) {
+          t.guard.lockIfArmed();
+          continue;
+        }
+        if (opts?.preserveEnergy) {
+          applyKineticPreservation(t.body, 8.2);
+        }
         if (!t.toppled && getBodyUpDot(t.body) < 0.84) {
           t.toppled = true;
+          anyToppled = true;
+          newlyToppled = true;
           t.glow = 1.0;
           audio?.playDominoClack(0.7, 1.05);
           callbacks?.onDominoToppled?.(data.id);
         }
       }
+      // Reset all splitter tiles together as a group after the wave finishes passing!
+      if (resettable && anyToppled) {
+        groupIdleTimer = newlyToppled ? 0 : groupIdleTimer + dt;
+        if (groupIdleTimer > 0.72) {
+          for (const t of tiles) {
+            t.guard.rearm();
+            t.toppled = false;
+          }
+          anyToppled = false;
+          groupIdleTimer = 0;
+        }
+      }
+    },
+    postPhysics() {
+      for (const t of tiles) t.guard.lockIfArmed();
     },
     syncVisuals(dt) {
       for (const t of tiles) {
@@ -121,37 +167,40 @@ export function createBridgePart(data, ctx) {
   frame.rotation.y = data.rotation;
 
   const bodies = [];
+  // Gentle 5-step climb (dh = 0.23) on slim pedestals (d = 0.22) at 0.48 spacing:
+  // Falling dominoes clear every riser corner by >50 deg and climb 100% reliably!
   const stepSpecs = [
-    { z: -2.12, h: 0.06, d: 0.54 },
-    { z: -1.59, h: 0.38, d: 0.54 },
-    { z: -1.06, h: 0.70, d: 0.54 },
-    { z: -0.53, h: 1.02, d: 0.36 },
-    // Center arched deck (only top slab, wide open tunnel underneath!)
-    { z: 0.0, h: 1.32, d: 0.78, deckOnly: true },
-    { z: 0.53, h: 1.02, d: 0.36 },
-    { z: 1.06, h: 0.70, d: 0.54 },
-    { z: 1.59, h: 0.38, d: 0.54 },
-    { z: 2.12, h: 0.06, d: 0.54 },
+    { z: -2.40, h: 0.04, d: 0.24 },
+    { z: -1.92, h: 0.27, d: 0.22 },
+    { z: -1.44, h: 0.50, d: 0.22 },
+    { z: -0.96, h: 0.73, d: 0.22 },
+    { z: -0.48, h: 0.96, d: 0.22, suspended: true },
+    // Center arched deck (underside at y = 1.12, open tunnel z in [-0.37, +0.37])
+    { z: 0.0, h: 1.20, d: 0.26, deckOnly: true },
+    { z: 0.48, h: 0.96, d: 0.22, suspended: true },
+    { z: 0.96, h: 0.73, d: 0.22 },
+    { z: 1.44, h: 0.50, d: 0.22 },
+    { z: 1.92, h: 0.27, d: 0.22 },
+    { z: 2.40, h: 0.04, d: 0.24 },
   ];
 
-  // Build steps and side support piers (leaving z in [-0.72, +0.72], y < 1.15 completely open along X!)
+  // Build slim step pedestals + suspended arch deck
   const bridgeWidth = 0.84;
   for (const s of stepSpecs) {
     if (s.deckOnly) {
-      const slabH = 0.12;
+      const slabH = 0.08;
       const slabY = s.h - slabH / 2;
-      const deckMesh = new THREE.Mesh(new THREE.BoxGeometry(bridgeWidth, slabH, 1.38), MATERIALS.slate);
+      const deckMesh = new THREE.Mesh(new THREE.BoxGeometry(bridgeWidth, slabH, 0.72), MATERIALS.slate);
       deckMesh.position.set(0, slabY, 0);
       deckMesh.castShadow = true;
       deckMesh.receiveShadow = true;
       frame.add(deckMesh);
 
       bodies.push(createStaticBox(physics, data, {
-        lx: 0, ly: slabY, lz: 0, sx: bridgeWidth, sy: slabH, sz: 1.38,
+        lx: 0, ly: slabY, lz: 0, sx: bridgeWidth, sy: slabH, sz: 0.72,
       }));
-    } else if (Math.abs(s.z) < 0.7) {
-      // Suspended upper step slab (keeps tunnel wide open for ground dominoes!)
-      const slabH = 0.12;
+    } else if (s.suspended) {
+      const slabH = 0.08;
       const slabY = s.h - slabH / 2;
       const stepMesh = new THREE.Mesh(new THREE.BoxGeometry(bridgeWidth, slabH, s.d), MATERIALS.woodMid);
       stepMesh.position.set(0, slabY, s.z);
@@ -206,13 +255,17 @@ export function createBridgePart(data, ctx) {
       ly: s.h + DOMINO_H / 2,
       lz: s.z,
     });
+    const guard = attachArmGuard(body, uprightPos, uprightQuat, { strikeImpulse: 2.8 });
     syncMeshToBody(mesh, body);
     bodies.push(body);
-    return { mesh, body, uprightPos, uprightQuat, toppled: false, resetTimer: 0, glow: 0 };
+    return { mesh, body, guard, uprightPos, uprightQuat, toppled: false, resetTimer: 0, glow: 0 };
   });
 
   tagPartGroup(root, data.id);
   sceneGroup.add(root);
+
+  let groupIdleTimer = 0;
+  let anyToppled = false;
 
   return {
     id: data.id,
@@ -220,26 +273,40 @@ export function createBridgePart(data, ctx) {
     data,
     root,
     bodies,
-    stepPhysics(dt) {
+    stepPhysics(dt, _simTime, opts) {
+      let newlyToppled = false;
       for (const t of tiles) {
+        if (t.guard.armed) {
+          t.guard.lockIfArmed();
+          continue;
+        }
+        if (opts?.preserveEnergy) {
+          applyKineticPreservation(t.body, 8.6);
+        }
         if (!t.toppled && getBodyUpDot(t.body) < 0.84) {
           t.toppled = true;
-          t.resetTimer = 0;
+          anyToppled = true;
+          newlyToppled = true;
           t.glow = 1.0;
           audio?.playDominoClack(0.7, 1.12);
           callbacks?.onDominoToppled?.(data.id);
-        } else if (resettable && t.toppled) {
-          t.resetTimer += dt;
-          if (t.resetTimer > 0.75) {
-            t.body.position.set(t.uprightPos.x, t.uprightPos.y, t.uprightPos.z);
-            t.body.quaternion.copy(t.uprightQuat);
-            t.body.velocity.set(0, 0, 0);
-            t.body.angularVelocity.set(0, 0, 0);
-            t.toppled = false;
-            t.resetTimer = 0;
-          }
         }
       }
+      // Reset all bridge tiles together after the wave has cleared the overpass!
+      if (resettable && anyToppled) {
+        groupIdleTimer = newlyToppled ? 0 : groupIdleTimer + dt;
+        if (groupIdleTimer > 0.85) {
+          for (const t of tiles) {
+            t.guard.rearm();
+            t.toppled = false;
+          }
+          anyToppled = false;
+          groupIdleTimer = 0;
+        }
+      }
+    },
+    postPhysics() {
+      for (const t of tiles) t.guard.lockIfArmed();
     },
     syncVisuals(dt) {
       for (const t of tiles) {
@@ -315,6 +382,13 @@ export function createBlockerPart(data, ctx) {
   const triggerMesh = createDominoMesh({ color: '#d44c47', accentColor: '#2c1816' });
   root.add(entryMesh, bridgeMesh, exitMesh, triggerMesh);
 
+  const entryPos = localToWorldPos(data, 0, 0.05 + DOMINO_H / 2, -0.60);
+  const bridgePos = localToWorldPos(data, 0, 0.05 + DOMINO_H / 2, 0.0);
+  const exitPos = localToWorldPos(data, 0, 0.05 + DOMINO_H / 2, 0.60);
+  const triggerPos = localToWorldPos(data, -0.82, 0.05 + DOMINO_H / 2, 0.0);
+  const mainQuat = localToWorldQuat(data);
+  const trigQuat = localToWorldQuat(data, Math.PI / 2);
+
   const entryBody = createDominoBody(physics, data, { lx: 0, ly: 0.05 + DOMINO_H / 2, lz: -0.60 });
   const bridgeBody = createDominoBody(physics, data, { lx: 0, ly: 0.05 + DOMINO_H / 2, lz: 0.0 });
   const exitBody = createDominoBody(physics, data, { lx: 0, ly: 0.05 + DOMINO_H / 2, lz: 0.60 });
@@ -323,11 +397,17 @@ export function createBlockerPart(data, ctx) {
     lx: -0.82, ly: 0.05 + DOMINO_H / 2, lz: 0.0, extraY: Math.PI / 2,
   });
 
-  // Kinematic barrier collider (lives tucked away when open, swings into z = -0.05 when closed!)
+  const entryGuard = attachArmGuard(entryBody, entryPos, mainQuat);
+  const bridgeGuard = attachArmGuard(bridgeBody, bridgePos, mainQuat);
+  const exitGuard = attachArmGuard(exitBody, exitPos, mainQuat);
+  const triggerGuard = attachArmGuard(triggerBody, triggerPos, trigQuat);
+
+  // Kinematic barrier collider (lives tucked away when open, swings into z = +0.08 to shield exitBody when closed!)
   const barrierBody = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, material: physics.materials.mechanism });
-  barrierBody.addShape(new CANNON.Box(new CANNON.Vec3(0.46, 0.5, 0.14)));
+  barrierBody.userData = { isStructure: true };
+  barrierBody.addShape(new CANNON.Box(new CANNON.Vec3(0.58, 0.52, 0.16)));
   const openPos = localToWorldPos(data, -0.45, -5.0, -0.34); // Parked under board while open
-  const closedPos = localToWorldPos(data, 0.0, 0.52, -0.04);
+  const closedPos = localToWorldPos(data, 0.0, 0.54, 0.06);
   barrierBody.position.set(openPos.x, openPos.y, openPos.z);
   barrierBody.quaternion.copy(localToWorldQuat(data));
   physics.addBody(barrierBody);
@@ -335,10 +415,10 @@ export function createBlockerPart(data, ctx) {
   bodies.push(entryBody, bridgeBody, exitBody, triggerBody, barrierBody);
 
   const tracked = [
-    { mesh: entryMesh, body: entryBody, toppled: false, glow: 0 },
-    { mesh: bridgeMesh, body: bridgeBody, toppled: false, glow: 0 },
-    { mesh: exitMesh, body: exitBody, toppled: false, glow: 0 },
-    { mesh: triggerMesh, body: triggerBody, toppled: false, glow: 0 },
+    { mesh: entryMesh, body: entryBody, guard: entryGuard, toppled: false, glow: 0 },
+    { mesh: bridgeMesh, body: bridgeBody, guard: bridgeGuard, toppled: false, glow: 0 },
+    { mesh: exitMesh, body: exitBody, guard: exitGuard, toppled: false, glow: 0 },
+    { mesh: triggerMesh, body: triggerBody, guard: triggerGuard, toppled: false, glow: 0 },
   ];
   for (const t of tracked) syncMeshToBody(t.mesh, t.body);
 
@@ -354,8 +434,31 @@ export function createBlockerPart(data, ctx) {
     data,
     root,
     bodies,
-    stepPhysics(dt) {
+    stepPhysics(dt, _simTime, opts) {
+      // Trigger inhibition IMMEDIATELY when crimson STOP tile is struck — before anything can bump bridge/exit!
+      if (!inhibited && !triggerGuard.armed) {
+        inhibited = true;
+        audio?.playLatchClick(0);
+
+        // Sweep the center bridge tile cleanly laterally (+X, away from exit/bell) without colliding into exitBody
+        bridgeGuard.unarm(0, 0, 0);
+        bridgeBody.collisionResponse = false;
+        const sideDir = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 1, 0, -0.15);
+        bridgeBody.velocity.set(sideDir.x * 7.5, 2.8, sideDir.z * 7.5);
+        bridgeBody.angularVelocity.set(sideDir.z * 6, 1.5, -sideDir.x * 8);
+
+        // Lock solid guard bar across the gap right in front of exitBody
+        barrierBody.position.set(closedPos.x, closedPos.y, closedPos.z);
+      }
+
       for (const t of tracked) {
+        if (t.guard.armed) {
+          t.guard.lockIfArmed();
+          continue;
+        }
+        if (opts?.preserveEnergy && !(inhibited && t.body === bridgeBody)) {
+          applyKineticPreservation(t.body, 7.8);
+        }
         if (!t.toppled && getBodyUpDot(t.body) < 0.84) {
           t.toppled = true;
           t.glow = 1.0;
@@ -364,23 +467,12 @@ export function createBlockerPart(data, ctx) {
         }
       }
 
-      // When crimson inhibit trigger tips, swing barrier arm & sweep center bridge domino off track!
-      if (!inhibited && getBodyUpDot(triggerBody) < 0.82) {
-        inhibited = true;
-        audio?.playLatchClick(0);
-
-        // Physically fling the bridge tile sideways (+X) so it cannot carry the main signal
-        const sideDir = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 1, 0, 0);
-        bridgeBody.velocity.set(sideDir.x * 7.5, 3.2, sideDir.z * 7.5);
-        bridgeBody.angularVelocity.set(sideDir.z * 8, 2, -sideDir.x * 8);
-
-        // Lock solid guard bar across the center gap
-        barrierBody.position.set(closedPos.x, closedPos.y, closedPos.z);
-      }
-
       if (inhibited && armAnim < 1) {
         armAnim = Math.min(1, armAnim + dt * 9.5);
       }
+    },
+    postPhysics() {
+      for (const t of tracked) t.guard.lockIfArmed();
     },
     syncVisuals(dt) {
       for (const t of tracked) {
@@ -470,15 +562,24 @@ export function createAndGatePart(data, ctx) {
   const meshOut = createDominoMesh({ color: '#faf6ee', accentColor: '#cf9b3c' });
   root.add(meshA, meshB, meshOut);
 
+  const posA = localToWorldPos(data, -0.62, 0.05 + DOMINO_H / 2, -0.58);
+  const posB = localToWorldPos(data, 0.62, 0.05 + DOMINO_H / 2, -0.58);
+  const posOut = localToWorldPos(data, 0, 0.05 + DOMINO_H / 2, 0.58);
+  const qMain = localToWorldQuat(data);
+
   const bodyA = createDominoBody(physics, data, { lx: -0.62, ly: 0.05 + DOMINO_H / 2, lz: -0.58 });
   const bodyB = createDominoBody(physics, data, { lx: 0.62, ly: 0.05 + DOMINO_H / 2, lz: -0.58 });
   const bodyOut = createDominoBody(physics, data, { lx: 0, ly: 0.05 + DOMINO_H / 2, lz: 0.58 });
   bodies.push(bodyA, bodyB, bodyOut);
 
+  const guardA = attachArmGuard(bodyA, posA, qMain);
+  const guardB = attachArmGuard(bodyB, posB, qMain);
+  const guardOut = attachArmGuard(bodyOut, posOut, qMain);
+
   const tracked = [
-    { mesh: meshA, body: bodyA, toppled: false, glow: 0 },
-    { mesh: meshB, body: bodyB, toppled: false, glow: 0 },
-    { mesh: meshOut, body: bodyOut, toppled: false, glow: 0 },
+    { mesh: meshA, body: bodyA, guard: guardA, toppled: false, glow: 0 },
+    { mesh: meshB, body: bodyB, guard: guardB, toppled: false, glow: 0 },
+    { mesh: meshOut, body: bodyOut, guard: guardOut, toppled: false, glow: 0 },
   ];
   for (const t of tracked) syncMeshToBody(t.mesh, t.body);
 
@@ -497,8 +598,15 @@ export function createAndGatePart(data, ctx) {
     data,
     root,
     bodies,
-    stepPhysics(dt) {
+    stepPhysics(dt, _simTime, opts) {
       for (const t of tracked) {
+        if (t.guard.armed) {
+          t.guard.lockIfArmed();
+          continue;
+        }
+        if (opts?.preserveEnergy) {
+          applyKineticPreservation(t.body, 7.8);
+        }
         if (!t.toppled && getBodyUpDot(t.body) < 0.84) {
           t.toppled = true;
           t.glow = 1.0;
@@ -507,11 +615,11 @@ export function createAndGatePart(data, ctx) {
         }
       }
 
-      if (!pinA && getBodyUpDot(bodyA) < 0.76) {
+      if (!pinA && !guardA.armed && getBodyUpDot(bodyA) < 0.80) {
         pinA = true;
         audio?.playLatchClick(1);
       }
-      if (!pinB && getBodyUpDot(bodyB) < 0.76) {
+      if (!pinB && !guardB.armed && getBodyUpDot(bodyB) < 0.80) {
         pinB = true;
         audio?.playLatchClick(1);
       }
@@ -526,18 +634,18 @@ export function createAndGatePart(data, ctx) {
           if (!hammerStruck && hammerAngle >= 0.08) {
             hammerStruck = true;
             audio?.playDominoClack(0.95, 0.85);
-            // Physically strike the output domino forward along local +Z!
+            // Explicitly unarm & strike the output domino forward along local +Z!
             const fwd = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 0, 0, 1);
-            bodyOut.applyImpulse(
-              new CANNON.Vec3(fwd.x * 5.2, 0.15, fwd.z * 5.2),
-              new CANNON.Vec3(0, 0.34, 0)
-            );
+            guardOut.unarm(fwd.x, fwd.z, 3.2);
           }
         }
       } else if (pinA || pinB) {
         // Half-cocked anticipation tilt when 1 of 2 keys is engaged
         hammerAngle += (-0.82 - hammerAngle) * Math.min(1, dt * 10);
       }
+    },
+    postPhysics() {
+      for (const t of tracked) t.guard.lockIfArmed();
     },
     syncVisuals(dt) {
       for (const t of tracked) {
@@ -665,11 +773,13 @@ export function createRockerPart(data, ctx) {
     const body = createDominoBody(physics, data, {
       lx, ly: 0.05 + 0.44, lz, extraY, width: 0.4, height: 0.88, depth: 0.14, mass: 0.9,
     });
+    const guard = attachArmGuard(body, uprightPos, uprightQuat, { strikeImpulse: 2.5 });
     syncMeshToBody(mesh, body);
     bodies.push(body);
     return {
       mesh,
       body,
+      guard,
       uprightPos,
       uprightQuat,
       state: 'ready',
@@ -693,7 +803,11 @@ export function createRockerPart(data, ctx) {
 
   function triggerPaddleReset(pad, dt, onFire) {
     if (pad.state === 'ready') {
-      if (getBodyUpDot(pad.body) < 0.78) {
+      if (pad.guard.armed) {
+        pad.guard.lockIfArmed();
+        return;
+      }
+      if (getBodyUpDot(pad.body) < 0.82) {
         pad.state = 'cooldown';
         pad.timer = 0;
         pad.glow = 1.0;
@@ -702,18 +816,14 @@ export function createRockerPart(data, ctx) {
       }
     } else if (pad.state === 'cooldown') {
       pad.timer += dt;
-      if (pad.timer > 0.52) {
-        pad.body.position.set(pad.uprightPos.x, pad.uprightPos.y, pad.uprightPos.z);
-        pad.body.quaternion.copy(pad.uprightQuat);
-        pad.body.velocity.set(0, 0, 0);
-        pad.body.angularVelocity.set(0, 0, 0);
+      if (pad.timer > 0.56) {
+        pad.guard.rearm();
         pad.state = 'grace';
         pad.timer = 0;
       }
     } else if (pad.state === 'grace') {
       pad.timer += dt;
-      pad.body.velocity.scale(0.6, pad.body.velocity);
-      pad.body.angularVelocity.scale(0.6, pad.body.angularVelocity);
+      pad.guard.lockIfArmed();
       if (pad.timer > 0.22) {
         pad.state = 'ready';
       }
@@ -727,7 +837,14 @@ export function createRockerPart(data, ctx) {
     root,
     bodies,
     getBitState: () => bitState,
-    stepPhysics(dt) {
+    stepPhysics(dt, _simTime, opts) {
+      if (opts?.preserveEnergy) {
+        for (const pad of allPads) {
+          if (!pad.guard.armed && pad.state === 'ready') {
+            applyKineticPreservation(pad.body, 7.8);
+          }
+        }
+      }
       triggerPaddleReset(padSet, dt, () => {
         bitState = 1;
         audio?.playLatchClick(1);
@@ -756,16 +873,16 @@ export function createRockerPart(data, ctx) {
           routing.firedOutput = true;
           const outPad = routing.targetBit === 0 ? padOut0 : padOut1;
           const fwd = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 0, 0, 1);
-          outPad.body.applyImpulse(
-            new CANNON.Vec3(fwd.x * 4.8, 0.1, fwd.z * 4.8),
-            new CANNON.Vec3(0, 0.3, 0)
-          );
+          outPad.guard.unarm(fwd.x, fwd.z, 2.9);
           audio?.playMarbleImpact();
         }
         if (routing.t >= 1.15) {
           routing = null;
         }
       }
+    },
+    postPhysics() {
+      for (const pad of allPads) pad.guard.lockIfArmed();
     },
     syncVisuals(dt) {
       for (const pad of allPads) {

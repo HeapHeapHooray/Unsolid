@@ -9,6 +9,8 @@ import {
   localToWorldQuat,
   syncMeshToBody,
   getBodyUpDot,
+  applyKineticPreservation,
+  attachArmGuard,
   createDominoMesh,
   createDominoBody,
   createArrowChevron,
@@ -28,11 +30,14 @@ export function createStandardDomino(data, ctx) {
   });
   root.add(mesh);
 
+  const uprightPos = localToWorldPos(data, 0, DOMINO_H / 2, 0);
+  const uprightQuat = localToWorldQuat(data);
   const body = createDominoBody(physics, data, {
     lx: 0,
     ly: DOMINO_H / 2,
     lz: 0,
   });
+  const guard = attachArmGuard(body, uprightPos, uprightQuat, { strikeImpulse: 2.4 });
 
   syncMeshToBody(mesh, body);
   tagPartGroup(root, data.id);
@@ -47,7 +52,14 @@ export function createStandardDomino(data, ctx) {
     data,
     root,
     bodies: [body],
-    stepPhysics() {
+    stepPhysics(_dt, _simTime, opts) {
+      if (guard.armed) {
+        guard.lockIfArmed();
+        return;
+      }
+      if (opts?.preserveEnergy) {
+        applyKineticPreservation(body, 7.6);
+      }
       const up = getBodyUpDot(body);
       if (!toppled && up < 0.84) {
         toppled = true;
@@ -55,6 +67,9 @@ export function createStandardDomino(data, ctx) {
         audio?.playDominoClack(0.72, 1.0);
         callbacks?.onDominoToppled?.(data.id);
       }
+    },
+    postPhysics() {
+      guard.lockIfArmed();
     },
     syncVisuals(dt) {
       syncMeshToBody(mesh, body);
@@ -87,12 +102,16 @@ export function createHingedDomino(data, ctx) {
   plate.receiveShadow = true;
   baseGroup.add(plate);
 
-  // Brass hinge knuckles on left & right
+  // Brass hinge knuckles on left & right + iron backstop lip on -Z (visualizing one-way diode!)
   const pinGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.56, 12);
   pinGeo.rotateZ(Math.PI / 2);
   const pin = new THREE.Mesh(pinGeo, MATERIALS.brass);
-  pin.position.set(0, 0.08, 0);
+  pin.position.set(0, 0.095, 0);
   baseGroup.add(pin);
+
+  const backstop = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.22, 0.06), MATERIALS.iron);
+  backstop.position.set(0, 0.13, -0.14);
+  baseGroup.add(backstop);
 
   // Subtle forward arrow on plate
   const arrow = createArrowChevron('#e0a63b', 0.55);
@@ -100,8 +119,8 @@ export function createHingedDomino(data, ctx) {
   baseGroup.add(arrow);
   root.add(baseGroup);
 
-  // Dynamic hinged tile mesh
-  const tileH = DOMINO_H - 0.04;
+  // Dynamic hinged tile mesh — elevated pivot (y = 0.095) prevents bottom edge from binding on floor!
+  const tileH = DOMINO_H - 0.08;
   const tileMesh = createDominoMesh({
     width: DOMINO_W,
     height: tileH,
@@ -113,35 +132,21 @@ export function createHingedDomino(data, ctx) {
   });
   root.add(tileMesh);
 
-  // Static anchor body for the hinge
-  const anchorPos = localToWorldPos(data, 0, 0.06, 0);
+  // Dynamic domino body driven by exact analytical hinge kinematics (zero diagonal hinge-solver binding!)
+  const anchorPos = localToWorldPos(data, 0, 0.095, 0);
   const uprightQuat = localToWorldQuat(data);
-  const anchorBody = new CANNON.Body({ mass: 0 });
-  anchorBody.position.set(anchorPos.x, anchorPos.y, anchorPos.z);
-  anchorBody.quaternion.copy(uprightQuat);
-  physics.addBody(anchorBody);
+  const tileCenter = localToWorldPos(data, 0, 0.095 + tileH / 2, 0);
 
-  // Dynamic domino body hinged at its bottom edge
-  const tileCenter = localToWorldPos(data, 0, 0.06 + tileH / 2, 0);
   const body = new CANNON.Body({
     mass: 1.05,
     material: physics.materials.domino,
-    linearDamping: 0.04,
-    angularDamping: 0.08,
+    linearDamping: 0.015,
+    angularDamping: 0.02,
   });
   body.addShape(new CANNON.Box(new CANNON.Vec3(DOMINO_W / 2, tileH / 2, DOMINO_D / 2)));
   body.position.set(tileCenter.x, tileCenter.y, tileCenter.z);
   body.quaternion.copy(uprightQuat);
   physics.addBody(body);
-
-  const hinge = new CANNON.HingeConstraint(anchorBody, body, {
-    pivotA: new CANNON.Vec3(0, 0, 0),
-    axisA: new CANNON.Vec3(1, 0, 0),
-    pivotB: new CANNON.Vec3(0, -tileH / 2, 0),
-    axisB: new CANNON.Vec3(1, 0, 0),
-    collideConnected: false,
-  });
-  physics.addConstraint(hinge);
 
   syncMeshToBody(tileMesh, body);
   tagPartGroup(root, data.id);
@@ -152,85 +157,118 @@ export function createHingedDomino(data, ctx) {
   let timer = 0;
   let graceTimer = 0;
   let glow = 0;
-  let resetStartQuat = new CANNON.Quaternion();
-  const cooldownDuration = data.props?.cooldown ?? 0.48;
-  const resetDuration = 0.32;
+  let theta = 0; // Hinge angle in radians (0 = upright, maxTheta = fallen forward)
+  let omega = 0; // Angular speed around local +X hinge axis
+  const maxTheta = 1.34; // ~77 deg forward swing
+  const cooldownDuration = data.props?.cooldown ?? 0.44;
+  const resetDuration = 0.30;
 
-  const _qFrom = new THREE.Quaternion();
-  const _qTo = new THREE.Quaternion(uprightQuat.x, uprightQuat.y, uprightQuat.z, uprightQuat.w);
-  const _qCur = new THREE.Quaternion();
-  const _localOffset = new THREE.Vector3();
+  const guard = attachArmGuard(body, tileCenter, uprightQuat, {
+    strikeImpulse: 2.8,
+    forwardOnly: true,
+    canUnarm: () => state === 'ready' && graceTimer <= 0,
+  });
+
+  // World-space hinge rotation axis (local +X): positive omega tips cleanly forward (+localZ)
+  const hingeAxisX = Math.cos(data.rotation);
+  const hingeAxisZ = -Math.sin(data.rotation);
+
+  const _qBase = new THREE.Quaternion(uprightQuat.x, uprightQuat.y, uprightQuat.z, uprightQuat.w);
+  const _qTilt = new THREE.Quaternion();
+  const _qPose = new THREE.Quaternion();
+  const _localX = new THREE.Vector3(1, 0, 0);
+  const _armVec = new THREE.Vector3();
+
+  function applyHingePose(angle, angSpeed) {
+    _qTilt.setFromAxisAngle(_localX, angle);
+    _qPose.copy(_qBase).multiply(_qTilt);
+    _armVec.set(0, tileH / 2, 0).applyQuaternion(_qPose);
+
+    body.quaternion.set(_qPose.x, _qPose.y, _qPose.z, _qPose.w);
+    body.position.set(
+      anchorPos.x + _armVec.x,
+      anchorPos.y + _armVec.y,
+      anchorPos.z + _armVec.z
+    );
+
+    const wx = hingeAxisX * angSpeed;
+    const wz = hingeAxisZ * angSpeed;
+    body.angularVelocity.set(wx, 0, wz);
+    // Exact tangential CoM velocity v = w x r
+    body.velocity.set(
+      -wz * _armVec.y,
+      wz * _armVec.x - wx * _armVec.z,
+      wx * _armVec.y
+    );
+    body.force.set(0, 0, 0);
+    body.torque.set(0, 0, 0);
+  }
 
   return {
     id: data.id,
     type: 'hinged_domino',
     data,
     root,
-    bodies: [anchorBody, body],
-    stepPhysics(dt) {
+    bodies: [body],
+    stepPhysics(dt, _simTime, opts) {
       if (graceTimer > 0) graceTimer -= dt;
 
       if (state === 'ready') {
-        const up = getBodyUpDot(body);
-        // Gentle stabilizing detent near vertical so slight table vibrations never false-fire
-        if (up > 0.992 && body.angularVelocity.lengthSquared() < 0.15) {
-          body.angularVelocity.scale(0.85, body.angularVelocity);
+        if (guard.armed) {
+          guard.lockIfArmed();
+          return;
         }
-        if (graceTimer <= 0 && up < 0.78) {
-          state = 'falling';
-          timer = 0;
-          glow = 1.0;
-          audio?.playDominoClack(0.78, 1.18);
-          callbacks?.onDominoToppled?.(data.id);
-        }
+        // Triggered by a valid forward/diagonal strike!
+        state = 'falling';
+        timer = 0;
+        theta = 0.04;
+        omega = opts?.preserveEnergy ? 6.8 : 5.4;
+        glow = 1.0;
+        applyHingePose(theta, omega);
+        audio?.playDominoClack(0.78, 1.18);
+        callbacks?.onDominoToppled?.(data.id);
       } else if (state === 'falling') {
-        timer += dt;
-        const up = getBodyUpDot(body);
-        if (up < 0.25 || timer > 0.24) {
+        const accel = opts?.preserveEnergy ? 28.0 : 18.0;
+        const maxSpeed = opts?.preserveEnergy ? 10.5 : 8.2;
+        omega = Math.min(maxSpeed, omega + accel * dt);
+        theta += omega * dt;
+        if (theta >= maxTheta) {
+          theta = maxTheta;
+          omega = 0;
           state = 'cooldown';
           timer = 0;
         }
+        applyHingePose(theta, omega);
       } else if (state === 'cooldown') {
         timer += dt;
-        body.angularVelocity.scale(0.88, body.angularVelocity);
+        applyHingePose(maxTheta, 0);
         if (timer >= cooldownDuration) {
           state = 'resetting';
           timer = 0;
-          resetStartQuat.copy(body.quaternion);
-          hinge.disable();
           body.collisionResponse = false;
-          body.type = CANNON.Body.KINEMATIC;
-          body.velocity.set(0, 0, 0);
-          body.angularVelocity.set(0, 0, 0);
         }
       } else if (state === 'resetting') {
         timer += dt;
         const p = Math.min(timer / resetDuration, 1);
         const ease = 1 - Math.pow(1 - p, 3);
-        _qFrom.set(resetStartQuat.x, resetStartQuat.y, resetStartQuat.z, resetStartQuat.w);
-        _qCur.slerpQuaternions(_qFrom, _qTo, ease);
-        body.quaternion.set(_qCur.x, _qCur.y, _qCur.z, _qCur.w);
-
-        // Keep bottom edge anchored to hinge pivot during kinematic slerp
-        _localOffset.set(0, tileH / 2, 0).applyQuaternion(_qCur);
-        body.position.set(
-          anchorPos.x + _localOffset.x,
-          anchorPos.y + _localOffset.y,
-          anchorPos.z + _localOffset.z
-        );
+        theta = maxTheta * (1 - ease);
+        applyHingePose(theta, 0);
 
         if (p >= 1) {
-          body.type = CANNON.Body.DYNAMIC;
-          body.updateMassProperties();
+          theta = 0;
+          omega = 0;
           body.collisionResponse = true;
-          body.position.set(tileCenter.x, tileCenter.y, tileCenter.z);
-          body.quaternion.copy(uprightQuat);
-          body.velocity.set(0, 0, 0);
-          body.angularVelocity.set(0, 0, 0);
-          hinge.enable();
+          guard.rearm();
           state = 'ready';
-          graceTimer = 0.22;
+          graceTimer = 0.18;
         }
+      }
+    },
+    postPhysics() {
+      if (state === 'ready') {
+        guard.lockIfArmed();
+      } else {
+        applyHingePose(theta, state === 'falling' ? omega : 0);
       }
     },
     syncVisuals(dt) {

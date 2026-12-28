@@ -34,7 +34,6 @@ export class LevelVerifier {
     const results = [];
     const duration = level.duration || 4.8;
     const totalSteps = Math.ceil(duration / FIXED_DT);
-    const stepsPerFrame = 10; // ~5x real-time watchable verification
 
     for (let i = 0; i < level.testCases.length; i++) {
       if (this.cancelRequested) break;
@@ -45,7 +44,7 @@ export class LevelVerifier {
       this.runner.reset(tc.inputs);
       this.runner.running = true;
 
-      // Step deterministically across animation frames
+      // Step deterministically across animation frames (fast by default, scales with user speed)
       await new Promise((resolve) => {
         let step = 0;
         const tick = () => {
@@ -53,12 +52,14 @@ export class LevelVerifier {
             resolve();
             return;
           }
+          const stepsPerFrame = Math.min(160, Math.max(24, Math.round(this.runner.speed * 8)));
           const end = Math.min(step + stepsPerFrame, totalSteps);
+          const count = end - step;
           for (; step < end; step++) {
             this.runner.stepOnce(FIXED_DT);
           }
           for (const inst of this.runner.instances) {
-            inst.syncVisuals?.(FIXED_DT * stepsPerFrame);
+            inst.syncVisuals?.(FIXED_DT * count);
           }
           this.runner._emitMetrics();
 
