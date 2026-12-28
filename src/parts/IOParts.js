@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import * as CANNON from 'cannon-es';
 import { createLabelBadge } from '../engine/SceneManager.js';
 import {
   DOMINO_H,
   MATERIALS,
+  vecLen,
   localToWorldPos,
   localToWorldQuat,
   syncMeshToBody,
@@ -101,17 +101,19 @@ export function createPusherPart(data, ctx) {
 
   // Housing static body + kinematic striker plunger body
   const housingBody = createStaticBox(physics, data, { lx: 0, ly: 0.31, lz: 0, sx: 0.76, sy: 0.62, sz: 0.78 });
-  const plungerBody = new CANNON.Body({
-    mass: 0,
-    type: CANNON.Body.KINEMATIC,
-    material: physics.materials.mechanism,
-  });
-  plungerBody.userData = { isStriker: true };
-  plungerBody.addShape(new CANNON.Box(new CANNON.Vec3(0.2, 0.22, 0.16)));
   const restPos = localToWorldPos(data, 0, 0.55, 0.42);
-  plungerBody.position.set(restPos.x, restPos.y, restPos.z);
-  plungerBody.quaternion.copy(localToWorldQuat(data));
-  physics.addBody(plungerBody);
+  const plungerBody = physics.createBoxBody({
+    hx: 0.2,
+    hy: 0.22,
+    hz: 0.16,
+    mass: 0,
+    type: 'kinematic',
+    position: restPos,
+    quaternion: localToWorldQuat(data),
+    material: physics.materials.mechanism,
+    trackCollisions: true,
+    userData: { isStriker: true },
+  });
 
   tagPartGroup(root, data.id);
   sceneGroup.add(root);
@@ -168,9 +170,9 @@ export function createPusherPart(data, ctx) {
 
       const curZ = 0.40 + ext * 0.62;
       const p = localToWorldPos(data, 0, 0.55, curZ);
-      plungerBody.position.set(p.x, p.y, p.z);
+      plungerBody.setKinematicPosition(p.x, p.y, p.z);
       const fwd = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 0, 0, speedAlongZ);
-      plungerBody.velocity.set(fwd.x, 0, fwd.z);
+      plungerBody.setVelocity(fwd.x, 0, fwd.z);
       plungerGroup.position.z = 0.32 + ext * 0.62;
     },
     syncVisuals() {},
@@ -242,15 +244,16 @@ export function createBellPart(data, ctx) {
 
   root.add(base);
 
-  // Static target strike cylinder body (listens for collisions!)
-  const sensorBody = new CANNON.Body({
+  // Static target strike cylinder body (listens for Rapier3D WASM collision events!)
+  const sensorBody = physics.createCylinderBody({
+    radius: 0.32,
+    height: 0.92,
     mass: 0,
+    position: { x: data.x, y: 0.52, z: data.z },
     material: physics.materials.mechanism,
+    trackCollisions: true,
+    userData: { isStructure: true },
   });
-  sensorBody.userData = { isStructure: true };
-  sensorBody.addShape(new CANNON.Cylinder(0.32, 0.32, 0.92, 12));
-  sensorBody.position.set(data.x, 0.52, data.z);
-  physics.addBody(sensorBody);
 
   tagPartGroup(root, data.id);
   sceneGroup.add(root);
@@ -265,7 +268,10 @@ export function createBellPart(data, ctx) {
   sensorBody.addEventListener('collide', (e) => {
     const other = e.body;
     if (!other || other.mass <= 0 || other.userData?.armed) return;
-    const speed = other.velocity.length() + other.angularVelocity.length() * 0.45;
+    const speed = Math.max(
+      vecLen(other.velocity) + vecLen(other.angularVelocity) * 0.45,
+      vecLen(other.preVelocity || other.velocity) + vecLen(other.preAngularVelocity || other.angularVelocity) * 0.45
+    );
     if (speed < 0.75) return;
     if (currentSimTime - lastHitTime < 0.36) return;
 
@@ -360,16 +366,16 @@ export function createMarbleChutePart(data, ctx) {
 
   root.add(frame);
 
-  // Physics bodies for the chute floor & side rails
+  // Physics bodies for the chute floor & side rails (low-friction chute material!)
   const bodies = [];
   bodies.push(createStaticBox(physics, data, {
-    lx: 0, ly: chuteMidY, lz: 0, sx: 0.56, sy: 0.08, sz: chuteLen, extraX: slopeAngle,
+    lx: 0, ly: chuteMidY, lz: 0, sx: 0.56, sy: 0.08, sz: chuteLen, extraX: slopeAngle, material: physics.materials.chute,
   }));
   bodies.push(createStaticBox(physics, data, {
-    lx: -0.26, ly: chuteMidY + 0.12, lz: 0, sx: 0.06, sy: 0.26, sz: chuteLen, extraX: slopeAngle,
+    lx: -0.26, ly: chuteMidY + 0.12, lz: 0, sx: 0.06, sy: 0.26, sz: chuteLen, extraX: slopeAngle, material: physics.materials.chute,
   }));
   bodies.push(createStaticBox(physics, data, {
-    lx: 0.26, ly: chuteMidY + 0.12, lz: 0, sx: 0.06, sy: 0.26, sz: chuteLen, extraX: slopeAngle,
+    lx: 0.26, ly: chuteMidY + 0.12, lz: 0, sx: 0.06, sy: 0.26, sz: chuteLen, extraX: slopeAngle, material: physics.materials.chute,
   }));
   // Backstop behind the perched marble
   bodies.push(createStaticBox(physics, data, {
@@ -377,18 +383,20 @@ export function createMarbleChutePart(data, ctx) {
   }));
 
   // Kinematic release gate holding the live dynamic steel marble until triggered!
-  const gatePinBody = new CANNON.Body({
-    mass: 0,
-    type: CANNON.Body.KINEMATIC,
-    material: physics.materials.mechanism,
-  });
-  gatePinBody.userData = { isStructure: true };
-  gatePinBody.addShape(new CANNON.Box(new CANNON.Vec3(0.22, 0.16, 0.05)));
   const pinClosedPos = localToWorldPos(data, 0, 1.32, -0.98);
   const pinOpenPos = localToWorldPos(data, 0, 2.8, -0.98);
-  gatePinBody.position.set(pinClosedPos.x, pinClosedPos.y, pinClosedPos.z);
-  gatePinBody.quaternion.copy(localToWorldQuat(data));
-  physics.addBody(gatePinBody);
+  const gatePinBody = physics.createBoxBody({
+    hx: 0.22,
+    hy: 0.16,
+    hz: 0.05,
+    mass: 0,
+    type: 'kinematic',
+    position: pinClosedPos,
+    quaternion: localToWorldQuat(data),
+    material: physics.materials.mechanism,
+    trackCollisions: false,
+    userData: { isStructure: true },
+  });
   bodies.push(gatePinBody);
 
   // Release trigger domino at z = -1.92 & output domino at z = +1.88
@@ -412,16 +420,16 @@ export function createMarbleChutePart(data, ctx) {
   root.add(marbleMesh);
 
   const marblePos = localToWorldPos(data, 0, 1.38, -1.24);
-  const marbleBody = new CANNON.Body({
+  const marbleBody = physics.createSphereBody({
+    radius: marbleRadius,
     mass: 2.2,
+    position: marblePos,
     material: physics.materials.marble,
     linearDamping: 0.015,
     angularDamping: 0.015,
+    trackCollisions: true,
+    userData: { isStriker: true },
   });
-  marbleBody.userData = { isStriker: true };
-  marbleBody.addShape(new CANNON.Sphere(marbleRadius));
-  marbleBody.position.set(marblePos.x, marblePos.y, marblePos.z);
-  physics.addBody(marbleBody);
   bodies.push(marbleBody);
 
   syncMeshToBody(inMesh, inBody);
@@ -466,9 +474,9 @@ export function createMarbleChutePart(data, ctx) {
       if (!released && !inGuard.armed && getBodyUpDot(inBody) < 0.88) {
         released = true;
         gatePin.visible = false;
-        gatePinBody.position.set(pinOpenPos.x, pinOpenPos.y, pinOpenPos.z);
+        gatePinBody.setPosition(pinOpenPos.x, pinOpenPos.y, pinOpenPos.z);
         const fwd = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 0, 0, 1);
-        marbleBody.velocity.set(fwd.x * 2.8, 0, fwd.z * 2.8);
+        marbleBody.setVelocity(fwd.x * 2.8, 0, fwd.z * 2.8);
         audio?.playMarbleImpact();
       }
     },

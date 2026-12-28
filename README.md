@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Reactivity · Synergy · Universal Machines</strong><br />
-  A 3D Three.js physics sandbox and guided puzzle campaign teaching the essence of computing through Turing-equivalent, domino-centric Rube-Goldberg machines.
+  A 3D Three.js + Rapier3D WebAssembly physics sandbox and guided puzzle campaign teaching the essence of computing through Turing-equivalent, domino-centric Rube-Goldberg machines.
 </p>
 
 <p align="center">
@@ -64,7 +64,7 @@ Switch to **Sandbox** mode to unlock all mechanisms, export/import machines as J
 ## Simulation & Editor Features
 
 - **Speed Controls (`0.5×` – `16×`)**: Inspect collisions in slow motion or fast-forward long circuits (`[` / `]` or `-` / `+`).
-- **Preserve Kinetic Energy (`⚡`, ON by default)**: Prevents rigid-body friction/solver dissipation from stalling long cascades; toggle off (`E`) to compare against raw dissipative physics.
+- **Preserve Kinetic Energy (`⚡`, optional toggle)**: Off by default on Rapier3D WASM; toggle on (`E`) to boost angular momentum on ultra-long or experimental cascades.
 - **Grid Snap vs. Free Mode (`G`)**: Defaults to `0.5`-unit **Grid Snap** (including 45°-constrained Grid Brush) with one-click toggle to smooth **Free Mode** curves.
 - **Part Inspector (`V` / Select)**: Click any Pusher, Rocker, Splitter, Bridge, Blocker, AND Gate, or Bell to toggle Active **ON/OFF**, switch One-Shot ↔ Periodic `CLK`, configure timing/labels, toggle **Hinged / Auto-Reset**, rotate, or delete.
 - **Procedural Web Audio Foley**: Synthesized wooden clacks, metallic bell chimes, mechanical latch clicks, and marble impacts (`M` to mute).

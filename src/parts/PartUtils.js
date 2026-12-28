@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import * as CANNON from 'cannon-es';
 
 export const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
@@ -9,9 +8,17 @@ export const DOMINO_H = 1.00;
 export const DOMINO_D = 0.15;
 export const DOMINO_SPACING = 0.54;
 
+export function vecLenSq(v) {
+  return v.x * v.x + v.y * v.y + v.z * v.z;
+}
+
+export function vecLen(v) {
+  return Math.hypot(v.x, v.y, v.z);
+}
+
 /**
  * Converts a local (lx, ly, lz) coordinate inside a part placed at (x, z, rotation)
- * to world coordinates matching Three.js & Cannon-es Y-up right-handed rotation.
+ * to world coordinates matching Three.js & Rapier3D Y-up right-handed rotation.
  */
 export function localToWorldPos(part, lx, ly, lz) {
   const c = Math.cos(part.rotation);
@@ -24,21 +31,23 @@ export function localToWorldPos(part, lx, ly, lz) {
 }
 
 /**
- * Computes a world CANNON.Quaternion for a part rotation + optional extra local Y / X / Z Euler.
+ * Computes a world quaternion {x, y, z, w} for a part rotation + optional extra local Y / X / Z Euler.
  */
+const _qAxisY = new THREE.Vector3(0, 1, 0);
+const _eTilt = new THREE.Euler();
+const _qTilt = new THREE.Quaternion();
 export function localToWorldQuat(part, extraY = 0, extraX = 0, extraZ = 0) {
-  const qPart = new CANNON.Quaternion();
-  qPart.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), part.rotation + extraY);
+  const qPart = new THREE.Quaternion().setFromAxisAngle(_qAxisY, part.rotation + extraY);
   if (extraX !== 0 || extraZ !== 0) {
-    const qTilt = new CANNON.Quaternion();
-    qTilt.setFromEuler(extraX, 0, extraZ);
-    return qPart.mult(qTilt);
+    _eTilt.set(extraX, 0, extraZ, 'XYZ');
+    _qTilt.setFromEuler(_eTilt);
+    qPart.multiply(_qTilt);
   }
-  return qPart;
+  return { x: qPart.x, y: qPart.y, z: qPart.z, w: qPart.w };
 }
 
 /**
- * Syncs a Three.js Object3D's position & quaternion to a Cannon-es Body.
+ * Syncs a Three.js Object3D's position & quaternion to a Rapier3D PhysicsBody.
  */
 export function syncMeshToBody(mesh, body) {
   mesh.position.set(body.position.x, body.position.y, body.position.z);
@@ -46,7 +55,7 @@ export function syncMeshToBody(mesh, body) {
 }
 
 /**
- * Measures how upright a Cannon-es body is: 1.0 = straight up, 0.0 = lying flat.
+ * Measures how upright a PhysicsBody is: 1.0 = straight up, 0.0 = lying flat.
  */
 const _tmpQ = new THREE.Quaternion();
 const _tmpUp = new THREE.Vector3();
@@ -67,16 +76,13 @@ export function applyKineticPreservation(body, targetOmega = 7.4) {
   _tmpQ.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
   _tmpUp.set(0, 1, 0).applyQuaternion(_tmpQ);
   const upY = _tmpUp.y;
-  // Only assist tiles that are genuinely falling (15 deg .. 74 deg tilt)
   if (upY >= 0.965 || upY <= 0.28) return;
 
-  // Instantaneous horizontal toppling axis = WORLD_UP x localUp
   _tmpAxis.crossVectors(WORLD_UP, _tmpUp);
   const axisLen = _tmpAxis.length();
   if (axisLen < 1e-4) return;
   _tmpAxis.divideScalar(axisLen);
 
-  // Current angular speed along the fall axis
   const curOmega =
     body.angularVelocity.x * _tmpAxis.x +
     body.angularVelocity.y * _tmpAxis.y +
@@ -84,9 +90,11 @@ export function applyKineticPreservation(body, targetOmega = 7.4) {
 
   if (curOmega < targetOmega) {
     const boost = Math.min(targetOmega - curOmega, 2.2);
-    body.angularVelocity.x += _tmpAxis.x * boost;
-    body.angularVelocity.y += _tmpAxis.y * boost;
-    body.angularVelocity.z += _tmpAxis.z * boost;
+    body.setAngularVelocity(
+      body.angularVelocity.x + _tmpAxis.x * boost,
+      body.angularVelocity.y + _tmpAxis.y * boost,
+      body.angularVelocity.z + _tmpAxis.z * boost
+    );
   }
 }
 
@@ -94,10 +102,10 @@ export function applyKineticPreservation(body, targetOmega = 7.4) {
  * Keeps a domino locked upright and immune to floor/baseplate jitter until
  * explicitly struck by an actively moving pusher, marble, hammer, or falling domino.
  *
- * - Face strikes (|dotFwd| >= 0.45) tip the domino cleanly along its facing axis.
- * - Lateral strikes (|dotFwd| < 0.45) push a free domino strictly laterally (not forward),
+ * - Face & diagonal strikes tip the domino cleanly along its facing axis.
+ * - Near-90 deg lateral strikes push a free domino strictly laterally (not forward),
  *   and are ignored on one-way hinged dominoes.
- * - When forwardOnly=true (Hinged Domino diode), only forward strikes along +localZ trigger it.
+ * - When forwardOnly=true (Hinged Domino diode), only forward/diagonal strikes along +localZ trigger it.
  */
 export function attachArmGuard(body, uprightPos, uprightQuat, {
   strikeImpulse = 2.4,
@@ -117,12 +125,11 @@ export function attachArmGuard(body, uprightPos, uprightQuat, {
   const latZ = -fwdX;
 
   function lockUpright() {
-    body.position.set(uprightPos.x, uprightPos.y, uprightPos.z);
-    body.quaternion.copy(uprightQuat);
-    body.velocity.set(0, 0, 0);
-    body.angularVelocity.set(0, 0, 0);
-    body.force.set(0, 0, 0);
-    body.torque.set(0, 0, 0);
+    body.setPosition(uprightPos.x, uprightPos.y, uprightPos.z);
+    body.setQuaternion(uprightQuat.x, uprightQuat.y, uprightQuat.z, uprightQuat.w);
+    body.setVelocity(0, 0, 0);
+    body.setAngularVelocity(0, 0, 0);
+    body.zeroForces();
   }
 
   function unarm(dirX = 0, dirZ = 0, impulseMag = strikeImpulse) {
@@ -133,10 +140,7 @@ export function attachArmGuard(body, uprightPos, uprightQuat, {
       const len = Math.hypot(dirX, dirZ) || 1;
       const nx = dirX / len;
       const nz = dirZ / len;
-      body.applyImpulse(
-        new CANNON.Vec3(nx * impulseMag, 0.04, nz * impulseMag),
-        new CANNON.Vec3(0, 0.32, 0)
-      );
+      body.applyImpulseAtOffset(nx * impulseMag, 0.04, nz * impulseMag, 0, 0.32, 0);
     }
     return true;
   }
@@ -158,7 +162,15 @@ export function attachArmGuard(body, uprightPos, uprightQuat, {
     if (oud.isStructure) return;
     if (oud.isDomino && oud.armed) return;
 
-    const speedSq = other.velocity.lengthSquared() + other.angularVelocity.lengthSquared() * 0.25;
+    // Use pre-impact velocities (captured before Rapier's solver bounces the striker) when faster
+    const vUse = vecLenSq(other.preVelocity || other.velocity) >= vecLenSq(other.velocity)
+      ? (other.preVelocity || other.velocity)
+      : other.velocity;
+    const wUse = vecLenSq(other.preAngularVelocity || other.angularVelocity) >= vecLenSq(other.angularVelocity)
+      ? (other.preAngularVelocity || other.angularVelocity)
+      : other.angularVelocity;
+
+    const speedSq = vecLenSq(vUse) + vecLenSq(wUse) * 0.25;
     if (oud.isStriker) {
       if (speedSq < 0.18) return;
     } else if (oud.isDomino) {
@@ -168,18 +180,16 @@ export function attachArmGuard(body, uprightPos, uprightQuat, {
     }
 
     // Compute actual strike direction from the impacting body's moving upper half (v + w x up*0.45)
-    // so diagonal falling dominoes retain their true travel direction even as their CoM moves!
     _tmpQ.set(other.quaternion.x, other.quaternion.y, other.quaternion.z, other.quaternion.w);
     _tmpUp.set(0, 0.45, 0).applyQuaternion(_tmpQ);
-    const tipVx = other.velocity.x + (other.angularVelocity.y * _tmpUp.z - other.angularVelocity.z * _tmpUp.y);
-    const tipVz = other.velocity.z + (other.angularVelocity.x * _tmpUp.y - other.angularVelocity.y * _tmpUp.x);
+    const tipVx = vUse.x + (wUse.y * _tmpUp.z - wUse.z * _tmpUp.y);
+    const tipVz = vUse.z + (wUse.x * _tmpUp.y - wUse.y * _tmpUp.x);
     const tipLen = Math.hypot(tipVx, tipVz);
 
     const posDx = body.position.x - other.position.x;
     const posDz = body.position.z - other.position.z;
     const posLen = Math.hypot(posDx, posDz);
 
-    // Prefer true strike velocity when significant; fall back to center-to-center vector
     let nx, nz;
     if (tipLen > 0.45) {
       nx = tipVx / tipLen;
@@ -270,7 +280,6 @@ export function createDominoMesh({
   tile.receiveShadow = true;
   group.add(tile);
 
-  // Subtle inlaid divider bar across center
   const bandMat = new THREE.MeshStandardMaterial({
     color: accentColor,
     roughness: 0.35,
@@ -279,7 +288,6 @@ export function createDominoMesh({
   const band = new THREE.Mesh(new THREE.BoxGeometry(width * 0.76, 0.032, depth + 0.008), bandMat);
   group.add(band);
 
-  // Two decorative inlaid dots
   const dotGeo = new THREE.CylinderGeometry(0.036, 0.036, depth + 0.01, 10);
   dotGeo.rotateX(Math.PI / 2);
   const dotTop = new THREE.Mesh(dotGeo, bandMat);
@@ -293,7 +301,7 @@ export function createDominoMesh({
 }
 
 /**
- * Helper to create a dynamic domino physics body placed at a local offset inside a part.
+ * Helper to create a dynamic domino Rapier3D physics body placed at a local offset inside a part.
  */
 export function createDominoBody(physics, part, {
   lx = 0,
@@ -307,17 +315,19 @@ export function createDominoBody(physics, part, {
 } = {}) {
   const pos = localToWorldPos(part, lx, ly, lz);
   const quat = localToWorldQuat(part, extraY);
-  const body = new CANNON.Body({
+  return physics.createBoxBody({
+    hx: width / 2,
+    hy: height / 2,
+    hz: depth / 2,
     mass,
+    position: pos,
+    quaternion: quat,
     material: physics.materials.domino,
     linearDamping: 0.015,
     angularDamping: 0.02,
+    trackCollisions: true,
+    userData: { isDomino: true },
   });
-  body.addShape(new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2)));
-  body.position.set(pos.x, pos.y, pos.z);
-  body.quaternion.copy(quat);
-  physics.addBody(body);
-  return body;
 }
 
 /**
@@ -337,16 +347,17 @@ export function createStaticBox(physics, part, {
 } = {}) {
   const pos = localToWorldPos(part, lx, ly, lz);
   const quat = localToWorldQuat(part, extraY, extraX, extraZ);
-  const body = new CANNON.Body({
+  return physics.createBoxBody({
+    hx: sx / 2,
+    hy: sy / 2,
+    hz: sz / 2,
     mass: 0,
+    position: pos,
+    quaternion: quat,
     material: material || physics.materials.mechanism,
+    trackCollisions: false,
+    userData: { isStructure: true },
   });
-  body.userData = { isStructure: true };
-  body.addShape(new CANNON.Box(new CANNON.Vec3(sx / 2, sy / 2, sz / 2)));
-  body.position.set(pos.x, pos.y, pos.z);
-  body.quaternion.copy(quat);
-  physics.addBody(body);
-  return body;
 }
 
 /**
@@ -373,7 +384,7 @@ export function createArrowChevron(color = '#c56a2d', scale = 1) {
   shape.closePath();
 
   const geo = new THREE.ShapeGeometry(shape);
-  geo.rotateX(Math.PI / 2); // Lay flat on XZ plane pointing +Z
+  geo.rotateX(Math.PI / 2);
   const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide });
   return new THREE.Mesh(geo, mat);
 }

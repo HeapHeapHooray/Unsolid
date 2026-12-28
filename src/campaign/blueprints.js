@@ -73,33 +73,33 @@ export const SHOWCASE_BLUEPRINTS = [
     name: 'Turing Toggle Flip-Flop (0 ↔ 1)',
     description: 'A Memory Rocker whose outputs rewrite its own state via Hinged Dominoes and a Resettable 3D Bridge — alternating 0, 1, 0, 1 on every clock beat!',
     parts: [
-      makePart('pusher', 0, -4.5, 0, { props: { label: 'CLK', delay: 0.25, repeatInterval: 6.2, active: true } }),
+      makePart('pusher', 0, -4.5, 0, { props: { label: 'CLK', delay: 0.25, repeatInterval: 7.4, active: true } }),
       ...dominoLine(0, -3.68, 0, -1.36, { type: 'hinged_domino' }),
       makePart('rocker', 0, 0, 0, { props: { initialState: 0 } }),
 
-      // Resettable 3D Overpass Bridge at (4.6, 0.0) facing PI (runs South -> North over z=0!)
-      makePart('bridge', 4.6, 0.0, PI, { props: { resettable: true } }),
+      // Resettable 3D Overpass Bridge at (6.4, 0.0) facing PI (runs South -> North over z=0!)
+      makePart('bridge', 6.4, 0.0, PI, { props: { resettable: true } }),
 
-      // OUT 0 (-0.85, 0.85) -> bridge tile (-0.85, 1.38) -> Resettable Splitter at (-0.85, 2.45) [entry (-0.85, 1.91)]
-      makePart('hinged_domino', -0.85, 1.38, 0),
-      makePart('splitter', -0.85, 2.45, 0, { props: { resettable: true } }),
-      ...dominoBezier([-1.31, 3.51], [-1.31, 5.2], [-3.2, 4.8], [-3.2, 6.38], { type: 'hinged_domino' }),
-      makePart('bell', -3.2, 7.0, 0, { props: { label: 'BIT 0', toneIndex: 0 } }),
-      ...dominoPath([[-0.39, 3.51], [-0.39, 6.6], [7.4, 6.6], [7.4, 0.0], [1.58, 0.0]], {
+      // OUT 0 (-0.85, 0.85) -> sweeps cleanly LEFT to Splitter A at (-2.5, 5.4) [5 full units clear of OUT 1!]
+      ...dominoBezier([-0.85, 1.38], [-0.85, 3.1], [-2.5, 2.7], [-2.5, 4.32], { type: 'hinged_domino' }),
+      makePart('splitter', -2.5, 5.4, 0, { props: { resettable: true } }),
+      ...dominoLine(-2.96, 6.46, -2.96, 7.18, { type: 'hinged_domino' }),
+      makePart('bell', -2.96, 7.8, 0, { props: { label: 'BIT 0', toneIndex: 0 } }),
+      ...dominoPath([[-2.04, 6.46], [-2.04, 9.6], [9.4, 9.6], [9.4, 0.0], [1.58, 0.0]], {
         type: 'hinged_domino',
         filletRadius: 1.8,
       }),
 
-      // OUT 1 (+0.85, 0.85) -> bridge tile (+0.85, 1.38) -> Resettable Splitter at (0.85, 2.45) [entry (+0.85, 1.91)]
-      makePart('hinged_domino', 0.85, 1.38, 0),
-      makePart('splitter', 0.85, 2.45, 0, { props: { resettable: true } }),
-      ...dominoLine(0.39, 3.51, 0.39, 4.08, { type: 'hinged_domino' }),
-      makePart('bell', 0.39, 4.7, 0, { props: { label: 'BIT 1', toneIndex: 3 } }),
-      ...dominoPath([[1.31, 3.51], [1.31, 5.2], [4.6, 5.2], [4.6, 2.92]], {
+      // OUT 1 (+0.85, 0.85) -> sweeps cleanly RIGHT to Splitter B at (+2.5, 5.4)
+      ...dominoBezier([0.85, 1.38], [0.85, 3.1], [2.5, 2.7], [2.5, 4.32], { type: 'hinged_domino' }),
+      makePart('splitter', 2.5, 5.4, 0, { props: { resettable: true } }),
+      ...dominoLine(2.04, 6.46, 2.04, 7.18, { type: 'hinged_domino' }),
+      makePart('bell', 2.04, 7.8, 0, { props: { label: 'BIT 1', toneIndex: 3 } }),
+      ...dominoPath([[2.96, 6.46], [2.96, 8.2], [6.4, 8.2], [6.4, 2.92]], {
         type: 'hinged_domino',
-        filletRadius: 1.5,
+        filletRadius: 1.6,
       }),
-      ...dominoPath([[4.6, -2.92], [4.6, -6.6], [-4.8, -6.6], [-4.8, 0.0], [-1.58, 0.0]], {
+      ...dominoPath([[6.4, -2.92], [6.4, -6.6], [-4.8, -6.6], [-4.8, 0.0], [-1.58, 0.0]], {
         type: 'hinged_domino',
         filletRadius: 1.8,
       }),

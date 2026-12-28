@@ -17,7 +17,7 @@ export class MachineRunner {
 
     this.running = false;
     this.speed = 1.0;
-    this.preserveEnergy = true;
+    this.preserveEnergy = false;
     this.simTime = 0;
     this.accumulator = 0;
 

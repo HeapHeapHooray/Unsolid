@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import * as CANNON from 'cannon-es';
 import {
   DOMINO_W,
   DOMINO_H,
@@ -137,16 +136,19 @@ export function createHingedDomino(data, ctx) {
   const uprightQuat = localToWorldQuat(data);
   const tileCenter = localToWorldPos(data, 0, 0.095 + tileH / 2, 0);
 
-  const body = new CANNON.Body({
+  const body = physics.createBoxBody({
+    hx: DOMINO_W / 2,
+    hy: tileH / 2,
+    hz: DOMINO_D / 2,
     mass: 1.05,
+    position: tileCenter,
+    quaternion: uprightQuat,
     material: physics.materials.domino,
     linearDamping: 0.015,
     angularDamping: 0.02,
+    trackCollisions: true,
+    userData: { isDomino: true },
   });
-  body.addShape(new CANNON.Box(new CANNON.Vec3(DOMINO_W / 2, tileH / 2, DOMINO_D / 2)));
-  body.position.set(tileCenter.x, tileCenter.y, tileCenter.z);
-  body.quaternion.copy(uprightQuat);
-  physics.addBody(body);
 
   syncMeshToBody(tileMesh, body);
   tagPartGroup(root, data.id);
@@ -184,8 +186,8 @@ export function createHingedDomino(data, ctx) {
     _qPose.copy(_qBase).multiply(_qTilt);
     _armVec.set(0, tileH / 2, 0).applyQuaternion(_qPose);
 
-    body.quaternion.set(_qPose.x, _qPose.y, _qPose.z, _qPose.w);
-    body.position.set(
+    body.setQuaternion(_qPose.x, _qPose.y, _qPose.z, _qPose.w);
+    body.setPosition(
       anchorPos.x + _armVec.x,
       anchorPos.y + _armVec.y,
       anchorPos.z + _armVec.z
@@ -193,15 +195,14 @@ export function createHingedDomino(data, ctx) {
 
     const wx = hingeAxisX * angSpeed;
     const wz = hingeAxisZ * angSpeed;
-    body.angularVelocity.set(wx, 0, wz);
+    body.setAngularVelocity(wx, 0, wz);
     // Exact tangential CoM velocity v = w x r
-    body.velocity.set(
+    body.setVelocity(
       -wz * _armVec.y,
       wz * _armVec.x - wx * _armVec.z,
       wx * _armVec.y
     );
-    body.force.set(0, 0, 0);
-    body.torque.set(0, 0, 0);
+    body.zeroForces();
   }
 
   return {

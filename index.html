@@ -14,7 +14,7 @@
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
         "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
-        "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+        "@dimforge/rapier3d-compat": "https://esm.sh/@dimforge/rapier3d-compat@0.14.0"
       }
     }
   </script>
@@ -68,7 +68,7 @@
 
         <div class="divider"></div>
 
-        <button id="btn-preserve-energy" class="icon-btn active" title="Preserve Kinetic Energy (prevents wave dissipation) (E)">⚡</button>
+        <button id="btn-preserve-energy" class="icon-btn" title="Preserve Kinetic Energy (boosts falling dominoes) (E)">⚡</button>
         <button id="btn-topview" class="icon-btn" title="Toggle Top-Down Blueprint View (T)">⊞</button>
         <button id="btn-mute" class="icon-btn" title="Toggle Foley Audio (M)">🔊</button>
         <a
@@ -211,6 +211,7 @@
         <span id="status-text">Ready to build</span>
       </div>
       <div class="status-metrics">
+        <span>Physics: <strong id="metric-engine">Rapier3D WASM</strong></span>
         <span>Parts: <strong id="metric-parts">0</strong></span>
         <span>Toppled: <strong id="metric-toppled">0</strong></span>
         <span>Bells: <strong id="metric-bells">0</strong></span>

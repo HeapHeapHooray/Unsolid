@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import * as CANNON from 'cannon-es';
 import { createLabelBadge } from '../engine/SceneManager.js';
 import {
   DOMINO_W,
@@ -419,15 +418,21 @@ export function createBlockerPart(data, ctx) {
   const exitGuard = attachArmGuard(exitBody, exitPos, mainQuat);
   const triggerGuard = attachArmGuard(triggerBody, triggerPos, trigQuat);
 
-  // Kinematic barrier collider (lives tucked away when open, swings into z = +0.08 to shield exitBody when closed!)
-  const barrierBody = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, material: physics.materials.mechanism });
-  barrierBody.userData = { isStructure: true };
-  barrierBody.addShape(new CANNON.Box(new CANNON.Vec3(0.58, 0.52, 0.16)));
+  // Kinematic barrier collider (lives tucked away when open, swings into z = +0.06 to shield exitBody when closed!)
   const openPos = localToWorldPos(data, -0.45, -5.0, -0.34); // Parked under board while open
   const closedPos = localToWorldPos(data, 0.0, 0.54, 0.06);
-  barrierBody.position.set(openPos.x, openPos.y, openPos.z);
-  barrierBody.quaternion.copy(localToWorldQuat(data));
-  physics.addBody(barrierBody);
+  const barrierBody = physics.createBoxBody({
+    hx: 0.58,
+    hy: 0.52,
+    hz: 0.16,
+    mass: 0,
+    type: 'kinematic',
+    position: openPos,
+    quaternion: localToWorldQuat(data),
+    material: physics.materials.mechanism,
+    trackCollisions: false,
+    userData: { isStructure: true },
+  });
 
   bodies.push(entryBody, bridgeBody, exitBody, triggerBody, barrierBody);
 
@@ -466,11 +471,11 @@ export function createBlockerPart(data, ctx) {
         bridgeGuard.unarm(0, 0, 0);
         bridgeBody.collisionResponse = false;
         const sideDir = localToWorldPos({ x: 0, z: 0, rotation: data.rotation }, 1, 0, -0.15);
-        bridgeBody.velocity.set(sideDir.x * 7.5, 2.8, sideDir.z * 7.5);
-        bridgeBody.angularVelocity.set(sideDir.z * 6, 1.5, -sideDir.x * 8);
+        bridgeBody.setVelocity(sideDir.x * 7.5, 2.8, sideDir.z * 7.5);
+        bridgeBody.setAngularVelocity(sideDir.z * 6, 1.5, -sideDir.x * 8);
 
         // Lock solid guard bar across the gap right in front of exitBody
-        barrierBody.position.set(closedPos.x, closedPos.y, closedPos.z);
+        barrierBody.setPosition(closedPos.x, closedPos.y, closedPos.z);
       }
 
       for (const t of tracked) {
@@ -498,7 +503,7 @@ export function createBlockerPart(data, ctx) {
           inhibited = false;
           anyActive = false;
           idleTimer = 0;
-          barrierBody.position.set(openPos.x, openPos.y, openPos.z);
+          barrierBody.setPosition(openPos.x, openPos.y, openPos.z);
           bridgeBody.collisionResponse = true;
           for (const t of tracked) {
             t.guard.rearm();
@@ -593,10 +598,17 @@ export function createAndGatePart(data, ctx) {
   badgeOut.position.set(0, 0.056, 0.94);
   base.add(badgeA, badgeB, badgeOut);
 
+  // Central brass divider between A and B inputs so one side can never bounce laterally into the other!
+  const midDivider = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.76, 0.86), MATERIALS.brass);
+  midDivider.position.set(0, 0.42, -0.58);
+  midDivider.castShadow = true;
+  base.add(midDivider);
+
   root.add(base);
 
   const bodies = [];
   bodies.push(createStaticBox(physics, data, { lx: 0, ly: 0.025, lz: 0, sx: 2.3, sy: 0.05, sz: 2.2 }));
+  bodies.push(createStaticBox(physics, data, { lx: 0, ly: 0.42, lz: -0.58, sx: 0.08, sy: 0.76, sz: 0.86 }));
 
   // Input dominoes A & B + Output domino (brass styling when hinged/resettable!)
   const resettable = Boolean(data.props?.resettable);
@@ -629,7 +641,8 @@ export function createAndGatePart(data, ctx) {
 
   const guardA = attachArmGuard(bodyA, posA, qMain);
   const guardB = attachArmGuard(bodyB, posB, qMain);
-  const guardOut = attachArmGuard(bodyOut, posOut, qMain);
+  // Output domino can ONLY be struck by the AND gate's own weighted brass hammer!
+  const guardOut = attachArmGuard(bodyOut, posOut, qMain, { canUnarm: () => false });
 
   const tracked = [
     { mesh: meshA, body: bodyA, guard: guardA, toppled: false, glow: 0 },
@@ -836,9 +849,15 @@ export function createRockerPart(data, ctx) {
 
   const bodies = [];
   bodies.push(createStaticBox(physics, data, { lx: 0, ly: 0.025, lz: 0, sx: 2.8, sy: 0.05, sz: 2.6 }));
+  // Solid central pedestal collider separates SET/RESET/READ paddles physically
+  bodies.push(createStaticBox(physics, data, { lx: 0, ly: 0.38, lz: 0.02, sx: 0.42, sy: 0.72, sz: 0.42 }));
 
   // Helper for compact self-resetting trigger/output domino paddles inside the Rocker
-  function makePaddle(lx, lz, extraY, color, accentColor) {
+  function makePaddle(lx, lz, extraY, color, accentColor, {
+    forwardOnly = true,
+    ghostOnCooldown = false,
+    outputOnly = false,
+  } = {}) {
     const mesh = createDominoMesh({ width: 0.4, height: 0.88, depth: 0.14, color, accentColor });
     root.add(mesh);
     const uprightPos = localToWorldPos(data, lx, 0.05 + 0.44, lz);
@@ -846,26 +865,33 @@ export function createRockerPart(data, ctx) {
     const body = createDominoBody(physics, data, {
       lx, ly: 0.05 + 0.44, lz, extraY, width: 0.4, height: 0.88, depth: 0.14, mass: 0.9,
     });
-    const guard = attachArmGuard(body, uprightPos, uprightQuat, { strikeImpulse: 2.5 });
-    syncMeshToBody(mesh, body);
-    bodies.push(body);
-    return {
+    const pad = {
       mesh,
       body,
-      guard,
+      guard: null,
       uprightPos,
       uprightQuat,
+      ghostOnCooldown,
       state: 'ready',
       timer: 0,
       glow: 0,
     };
+    pad.guard = attachArmGuard(body, uprightPos, uprightQuat, {
+      strikeImpulse: 2.3,
+      forwardOnly,
+      // Output paddles can ONLY be fired by the Rocker's own routing marble — never stray bumps!
+      canUnarm: () => !outputOnly && pad.state === 'ready',
+    });
+    syncMeshToBody(mesh, body);
+    bodies.push(body);
+    return pad;
   }
 
-  const padRead = makePaddle(0, -0.82, 0, '#f5efe2', '#2c241d');
-  const padReset = makePaddle(-1.05, 0.0, Math.PI / 2, '#d9f0f0', '#24787c');
-  const padSet = makePaddle(1.05, 0.0, -Math.PI / 2, '#fcedd4', '#c56a2d');
-  const padOut0 = makePaddle(-0.85, 0.85, 0, '#d9f0f0', '#24787c');
-  const padOut1 = makePaddle(0.85, 0.85, 0, '#fcedd4', '#c56a2d');
+  const padRead = makePaddle(0, -0.82, 0, '#f5efe2', '#2c241d', { forwardOnly: true, ghostOnCooldown: true });
+  const padReset = makePaddle(-1.05, 0.0, Math.PI / 2, '#d9f0f0', '#24787c', { forwardOnly: true, ghostOnCooldown: true });
+  const padSet = makePaddle(1.05, 0.0, -Math.PI / 2, '#fcedd4', '#c56a2d', { forwardOnly: true, ghostOnCooldown: true });
+  const padOut0 = makePaddle(-0.85, 0.85, 0, '#d9f0f0', '#24787c', { outputOnly: true });
+  const padOut1 = makePaddle(0.85, 0.85, 0, '#fcedd4', '#c56a2d', { outputOnly: true });
   const allPads = [padRead, padReset, padSet, padOut0, padOut1];
 
   tagPartGroup(root, data.id);
@@ -884,12 +910,16 @@ export function createRockerPart(data, ctx) {
         pad.state = 'cooldown';
         pad.timer = 0;
         pad.glow = 1.0;
+        if (pad.ghostOnCooldown) {
+          pad.body.collisionResponse = false;
+        }
         audio?.playDominoClack(0.68, 1.08);
         onFire?.();
       }
     } else if (pad.state === 'cooldown') {
       pad.timer += dt;
       if (pad.timer > 0.56) {
+        pad.body.collisionResponse = true;
         pad.guard.rearm();
         pad.state = 'grace';
         pad.timer = 0;
