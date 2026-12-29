@@ -56,7 +56,6 @@ async function bootstrap() {
     lastTime = now;
 
     if (hud.mode === 'circuit') {
-      circuitEngine.update(dt, runner.speed);
       circuitEditor.render(dt);
       return;
     }

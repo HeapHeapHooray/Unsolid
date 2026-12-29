@@ -3,7 +3,7 @@ import { CAMPAIGN_LEVELS } from '../campaign/levels.js';
 import { SHOWCASE_BLUEPRINTS } from '../campaign/blueprints.js';
 import { serializeBlueprint, deserializeBlueprint } from '../editor/Serializer.js';
 import { CIRCUIT_PARTS } from '../circuit/CircuitDefs.js';
-import { CIRCUIT_PRESETS } from '../circuit/circuitPresets.js';
+import { CIRCUIT_PRESETS, generateRandomCircuit } from '../circuit/circuitPresets.js';
 import { compileCircuitToDominoes } from '../circuit/DominoCompiler.js';
 
 const STORAGE_KEY = 'unsolid_completed_levels_v1';
@@ -67,9 +67,10 @@ export class HUD {
       btnCircuitFitMini: document.getElementById('btn-circuit-fit-mini'),
       btnCircuitDel: document.getElementById('btn-circuit-del'),
       btnConvertDominoes: document.getElementById('btn-convert-dominoes'),
-      btnCircuitStep: document.getElementById('btn-circuit-step'),
+      btnCircuitRandom: document.getElementById('btn-circuit-random'),
       btnCircuitFit: document.getElementById('btn-circuit-fit'),
       btnCircuitClear: document.getElementById('btn-circuit-clear'),
+      speedGroup: document.querySelector('.speed-group'),
       metricEngine: document.getElementById('metric-engine'),
       btnPlay: document.getElementById('btn-play'),
       btnReset: document.getElementById('btn-reset'),
@@ -157,19 +158,22 @@ export class HUD {
     });
     this.el.btnCircuitFitMini.addEventListener('click', () => this.circuitEditor?.fitView());
     this.el.btnCircuitFit.addEventListener('click', () => this.circuitEditor?.fitView());
+    this.el.btnCircuitRandom.addEventListener('click', () => {
+      const rand = generateRandomCircuit();
+      this.circuitEngine?.load(rand);
+      this.circuitEditor?.setPlaceType(null);
+      this.circuitEditor?.fitView();
+      this._updateCircuitMetrics();
+      this.audio?.playPlace();
+      this.showToast(`Generated random circuit (${rand.nodes.length} nodes, ${rand.wires.length} wires)!`);
+    });
     this.el.btnCircuitDel.addEventListener('click', () => {
       if (!this.circuitEditor?.deleteSelected()) {
         this.showToast('Select a gate or wire first, or right-click it to delete');
       }
     });
-    this.el.btnCircuitStep.addEventListener('click', () => {
-      this.circuitEngine?.stepClock();
-      this.audio?.playLatchClick(this.circuitEngine?.clockPhase || 0);
-      this._updateCircuitMetrics();
-    });
     this.el.btnCircuitClear.addEventListener('click', () => {
       this.circuitEngine?.clear();
-      this._updatePlayButton(false);
       this._updateCircuitMetrics();
       this.showToast('Cleared 2D schematic canvas');
     });
@@ -332,10 +336,6 @@ export class HUD {
 
     if (this.mode === 'circuit') {
       switch (e.key.toLowerCase()) {
-        case ' ':
-          e.preventDefault();
-          this._togglePlay();
-          break;
         case 'delete':
         case 'backspace':
           e.preventDefault();
@@ -455,9 +455,6 @@ export class HUD {
   setMode(mode, { silent = false, skipBlueprintUnlock = false } = {}) {
     if (this.mode === mode) return;
     this.verifier.cancel();
-    if (this.mode === 'circuit' && this.circuitEngine) {
-      this.circuitEngine.running = false;
-    }
     if (mode === 'circuit') {
       this.runner.pause();
     }
@@ -484,6 +481,8 @@ export class HUD {
       this.el.partInspector.classList.add('hidden');
     }
 
+    this.el.btnPlay.classList.toggle('hidden', isCircuit);
+    this.el.speedGroup?.classList.toggle('hidden', isCircuit);
     this.el.btnVerify.classList.toggle('hidden', !isCampaign);
     this.el.btnPreserveEnergy.classList.toggle('hidden', isCircuit);
     this.el.btnTopView.classList.toggle('hidden', isCircuit);
@@ -505,7 +504,6 @@ export class HUD {
       if (!silent) this.showToast('Sandbox mode — all mechanisms unlocked!');
     } else if (isCircuit) {
       if (this.el.metricEngine) this.el.metricEngine.textContent = '2D Digital Logic';
-      this._updatePlayButton(Boolean(this.circuitEngine?.running));
       this._syncCircuitUI();
       this._updateCircuitMetrics();
       requestAnimationFrame(() => {
@@ -530,6 +528,8 @@ export class HUD {
     this.el.campaignView.classList.remove('hidden');
     this.el.sandboxView.classList.add('hidden');
     this.el.circuitSideView.classList.add('hidden');
+    this.el.btnPlay.classList.remove('hidden');
+    this.el.speedGroup?.classList.remove('hidden');
     this.el.btnVerify.classList.remove('hidden');
     this.el.btnPreserveEnergy.classList.remove('hidden');
     this.el.btnTopView.classList.remove('hidden');
@@ -679,13 +679,7 @@ export class HUD {
   }
 
   _togglePlay() {
-    if (this.mode === 'circuit') {
-      if (!this.circuitEngine) return;
-      this.circuitEngine.running = !this.circuitEngine.running;
-      this._updatePlayButton(this.circuitEngine.running);
-      this._updateCircuitMetrics();
-      return;
-    }
+    if (this.mode === 'circuit') return;
     if (this.verifier.isRunning) {
       this.verifier.cancel();
       return;
@@ -697,18 +691,12 @@ export class HUD {
   _resetMachine() {
     if (this.mode === 'circuit') {
       if (!this.circuitEngine) return;
-      this.circuitEngine.running = false;
-      this.circuitEngine.clockPhase = 0;
-      this.circuitEngine.clockAccum = 0;
-      this.circuitEngine.tickCount = 0;
       for (const n of this.circuitEngine.nodes) {
-        if (n.type === 'CLOCK') n.state.value = 0;
         if (n.type === 'SR_LATCH') n.state.q = 0;
       }
       this.circuitEngine.evaluate(false);
-      this._updatePlayButton(false);
       this._updateCircuitMetrics();
-      this.showToast('Reset 2D clock & latches');
+      this.showToast('Reset 2D latches');
       return;
     }
     this.verifier.cancel();
@@ -769,7 +757,6 @@ export class HUD {
         this.circuitEngine?.load(preset);
         this.circuitEditor?.setPlaceType(null);
         this.circuitEditor?.fitView();
-        this._updatePlayButton(false);
         this._updateCircuitMetrics();
         this.showToast(`Loaded "${preset.name}" — toggle inputs live or click Convert to Dominoes!`);
       });
@@ -796,12 +783,10 @@ export class HUD {
     this.el.metricParts.textContent = `${nodes} gates`;
     this.el.metricToppled.textContent = `${wires} wires`;
     this.el.metricBells.textContent = `${highOutputs} HIGH`;
-    this.el.metricTime.textContent = `${this.circuitEngine.tickCount} clk`;
+    this.el.metricTime.textContent = 'Live';
 
-    this.el.statusDot.className = `status-dot ${this.circuitEngine.running ? 'running' : 'idle'}`;
-    this.el.statusText.textContent = this.circuitEngine.running
-      ? 'Simulating 2D digital clock… (click switches live)'
-      : '2D Digital Schematic ready — click switches live or Convert to Dominoes!';
+    this.el.statusDot.className = 'status-dot running';
+    this.el.statusText.textContent = '2D Digital Schematic live — click switches to toggle or Convert to Dominoes!';
   }
 
   _convertCircuitToDominoes() {

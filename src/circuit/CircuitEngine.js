@@ -8,17 +8,12 @@ export function genCircuitId(prefix = 'n') {
 
 /**
  * Pure 2D digital logic circuit graph & instant multi-pass simulator.
- * Handles combinational gates, MUX/DEMUX, SR Latches, Clocks, and 4x1 RAM.
+ * Handles combinational gates, MUX/DEMUX, SR Latches, and 4x1 RAM.
  */
 export class CircuitEngine {
   constructor() {
     this.nodes = [];
     this.wires = [];
-    this.running = false;
-    this.clockPhase = 0;
-    this.clockAccum = 0;
-    this.clockPeriod = 1.0; // seconds per half-cycle when running
-    this.tickCount = 0;
 
     // Evaluated live pin values: nodeId -> { in: {pinId: 0|1}, out: {pinId: 0|1} }
     this.signals = new Map();
@@ -48,9 +43,6 @@ export class CircuitEngine {
       toNode: w.toNode,
       toPin: w.toPin,
     }));
-    this.running = false;
-    this.clockAccum = 0;
-    this.tickCount = 0;
     this.evaluate(false);
     this.onChange?.();
   }
@@ -59,7 +51,6 @@ export class CircuitEngine {
     this.nodes = [];
     this.wires = [];
     this.signals.clear();
-    this.running = false;
     this.onChange?.();
   }
 
@@ -135,7 +126,7 @@ export class CircuitEngine {
 
   toggleInput(nodeId) {
     const node = this.nodes.find((n) => n.id === nodeId);
-    if (!node || (node.type !== 'INPUT' && node.type !== 'CLOCK')) return;
+    if (!node || node.type !== 'INPUT') return;
     node.state.value = node.state.value ? 0 : 1;
     this.evaluate(true);
     this.onChange?.();
@@ -147,27 +138,6 @@ export class CircuitEngine {
     node.state.mem[index] = node.state.mem[index] ? 0 : 1;
     this.evaluate(true);
     this.onChange?.();
-  }
-
-  stepClock() {
-    this.clockPhase = this.clockPhase ? 0 : 1;
-    this.tickCount += 1;
-    for (const n of this.nodes) {
-      if (n.type === 'CLOCK') {
-        n.state.value = this.clockPhase;
-      }
-    }
-    this.evaluate(true);
-    this.onChange?.();
-  }
-
-  update(dt, speed = 1) {
-    if (!this.running) return;
-    this.clockAccum += dt * Math.min(speed, 8);
-    if (this.clockAccum >= this.clockPeriod) {
-      this.clockAccum = 0;
-      this.stepClock();
-    }
   }
 
   getWireValue(wire) {
@@ -202,7 +172,7 @@ export class CircuitEngine {
     // Seed initial outputs for I/O and stateful elements
     for (const n of this.nodes) {
       const sig = this.signals.get(n.id);
-      if (n.type === 'INPUT' || n.type === 'CLOCK') {
+      if (n.type === 'INPUT') {
         sig.out.Q = n.state.value ? 1 : 0;
       } else if (n.type === 'SR_LATCH') {
         const q = n.state.q ? 1 : 0;
@@ -235,7 +205,6 @@ export class CircuitEngine {
 
         switch (n.type) {
           case 'INPUT':
-          case 'CLOCK':
             sig.out.Q = n.state.value ? 1 : 0;
             break;
           case 'OUTPUT':

@@ -95,17 +95,6 @@ export function compileCircuitToDominoes(circuitEngine) {
         break;
       }
 
-      case 'CLOCK': {
-        const p = addPrim('clock_pusher', n.label || 'CLK', {
-          label: n.label || 'CLK',
-          active: true,
-          delay: 0.25,
-          repeatInterval: 7.5,
-        }, hy);
-        outRef.set(`${n.id}:Q`, { srcId: p.id, srcPin: 'OUT' });
-        break;
-      }
-
       case 'OUTPUT': {
         const p = addPrim('bell', n.label || 'OUT', {
           label: n.label || 'OUT',

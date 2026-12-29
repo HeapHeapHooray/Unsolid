@@ -361,7 +361,7 @@ export class CircuitEditor {
         if (!moved) {
           const rect = this.canvas.getBoundingClientRect();
           const w = this.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
-          if (node.type === 'INPUT' || node.type === 'CLOCK') {
+          if (node.type === 'INPUT') {
             this.engine.toggleInput(node.id);
             this.audio?.playLatchClick(node.state.value);
           } else if (node.type === 'RAM') {
@@ -539,7 +539,7 @@ export class CircuitEditor {
     const strokeCol = selected ? '#c56a2d' : '#3a3026';
     const strokeW = selected ? 2.8 : 1.9;
 
-    if (n.type === 'INPUT' || n.type === 'CLOCK') {
+    if (n.type === 'INPUT') {
       const on = Boolean(n.state.value);
       ctx.fillStyle = on ? '#d97630' : '#fbf7f0';
       ctx.beginPath();
@@ -554,7 +554,7 @@ export class CircuitEditor {
       ctx.font = '700 13px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(n.type === 'CLOCK' ? `${n.label} ${on ? '1' : '0'}` : `${n.label}: ${on ? '1' : '0'}`, 0, 0);
+      ctx.fillText(`${n.label}: ${on ? '1' : '0'}`, 0, 0);
       return;
     }
 
