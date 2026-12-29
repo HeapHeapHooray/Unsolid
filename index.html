@@ -24,6 +24,11 @@
     <!-- 3D Viewport -->
     <div id="viewport"></div>
 
+    <!-- 2D Logic Circuit Schematic Viewport -->
+    <div id="circuit-viewport" class="hidden">
+      <canvas id="circuit-canvas"></canvas>
+    </div>
+
     <!-- Top Bar -->
     <header id="top-bar" class="glass-panel">
       <div class="brand">
@@ -39,6 +44,7 @@
       <div class="mode-switcher" role="tablist" aria-label="Application mode">
         <button id="btn-mode-campaign" class="mode-btn active" role="tab" aria-selected="true">Campaign</button>
         <button id="btn-mode-sandbox" class="mode-btn" role="tab" aria-selected="false">Sandbox</button>
+        <button id="btn-mode-circuit" class="mode-btn" role="tab" aria-selected="false">Logic Circuit</button>
       </div>
 
       <div class="sim-controls">
@@ -89,35 +95,65 @@
 
     <!-- Left Panel: Part Palette & Tools -->
     <aside id="palette-panel" class="glass-panel">
-      <div class="panel-header">
-        <h2>Mechanisms</h2>
-        <div class="tool-actions">
-          <button id="btn-undo" class="mini-btn" title="Undo (Ctrl+Z)">↶</button>
-          <button id="btn-redo" class="mini-btn" title="Redo (Ctrl+Y)">↷</button>
-          <button id="btn-rotate" class="mini-btn" title="Rotate Part 45° (R)">⟳</button>
-          <button id="btn-delete-mode" class="mini-btn" title="Erase Tool (X)">✕</button>
+      <!-- 3D Domino Mechanisms Palette -->
+      <div id="domino-palette-view" class="palette-view">
+        <div class="panel-header">
+          <h2>Mechanisms</h2>
+          <div class="tool-actions">
+            <button id="btn-undo" class="mini-btn" title="Undo (Ctrl+Z)">↶</button>
+            <button id="btn-redo" class="mini-btn" title="Redo (Ctrl+Y)">↷</button>
+            <button id="btn-rotate" class="mini-btn" title="Rotate Part 45° (R)">⟳</button>
+            <button id="btn-delete-mode" class="mini-btn" title="Erase Tool (X)">✕</button>
+          </div>
+        </div>
+
+        <div class="brush-toggle-row three-col">
+          <button id="btn-tool-place" class="tool-pill active" title="Place parts on board">Place</button>
+          <button id="btn-tool-brush" class="tool-pill" title="Click & drag to paint domino lines (B)">Brush</button>
+          <button id="btn-tool-select" class="tool-pill" title="Select & configure parts (V)">Select</button>
+        </div>
+
+        <div class="snap-toggle-row" title="Toggle Grid Snap vs Free-Mode Brush & Placement (G)">
+          <button id="btn-snap-grid" class="snap-pill active">⊞ Grid Snap</button>
+          <button id="btn-snap-free" class="snap-pill">〰 Free Mode</button>
+        </div>
+
+        <div id="part-list" class="part-list"></div>
+
+        <div class="palette-footer">
+          <div class="shortcut-hint">
+            <span><kbd>LMB</kbd> Place / Paint</span>
+            <span><kbd>RMB</kbd> Drag Orbit / Click Erase</span>
+            <span><kbd>Del</kbd> / <kbd>X</kbd> Erase</span>
+            <span><kbd>R</kbd> Rotate · <kbd>V</kbd> Select</span>
+          </div>
         </div>
       </div>
 
-      <div class="brush-toggle-row three-col">
-        <button id="btn-tool-place" class="tool-pill active" title="Place parts on board">Place</button>
-        <button id="btn-tool-brush" class="tool-pill" title="Click & drag to paint domino lines (B)">Brush</button>
-        <button id="btn-tool-select" class="tool-pill" title="Select & configure parts (V)">Select</button>
-      </div>
+      <!-- 2D Logic Circuit Components Palette -->
+      <div id="circuit-palette-view" class="palette-view hidden">
+        <div class="panel-header">
+          <h2>Logic Gates</h2>
+          <div class="tool-actions">
+            <button id="btn-circuit-fit-mini" class="mini-btn" title="Fit Schematic to Screen (F)">⌖</button>
+            <button id="btn-circuit-del" class="mini-btn" title="Delete Selected Gate or Wire (Del)">✕</button>
+          </div>
+        </div>
 
-      <div class="snap-toggle-row" title="Toggle Grid Snap vs Free-Mode Brush & Placement (G)">
-        <button id="btn-snap-grid" class="snap-pill active">⊞ Grid Snap</button>
-        <button id="btn-snap-free" class="snap-pill">〰 Free Mode</button>
-      </div>
+        <div class="brush-toggle-row">
+          <button id="btn-circuit-select" class="tool-pill active" title="Select, drag gates, toggle switches & wire pins">Select / Wire</button>
+          <button id="btn-circuit-place-ind" class="tool-pill" title="Pick a gate below to place on canvas">Place Gate</button>
+        </div>
 
-      <div id="part-list" class="part-list"></div>
+        <div id="circuit-part-list" class="part-list"></div>
 
-      <div class="palette-footer">
-        <div class="shortcut-hint">
-          <span><kbd>LMB</kbd> Place / Paint</span>
-          <span><kbd>RMB</kbd> Drag Orbit / Click Erase</span>
-          <span><kbd>Del</kbd> / <kbd>X</kbd> Erase</span>
-          <span><kbd>R</kbd> Rotate · <kbd>V</kbd> Select</span>
+        <div class="palette-footer">
+          <div class="shortcut-hint">
+            <span><kbd>Click</kbd> Toggle IN / RAM</span>
+            <span><kbd>Drag Pin</kbd> Draw Wire</span>
+            <span><kbd>RMB</kbd> Delete / Pan</span>
+            <span><kbd>Wheel</kbd> Zoom · <kbd>Del</kbd> Erase</span>
+          </div>
         </div>
       </div>
     </aside>
@@ -200,6 +236,43 @@
             <button id="btn-import-json" class="secondary-btn">Import JSON</button>
             <button id="btn-clear-all" class="secondary-btn danger">Clear Board</button>
           </div>
+        </div>
+      </div>
+
+      <!-- 2D Logic Circuit Side View -->
+      <div id="circuit-side-view" class="hidden">
+        <div class="panel-header">
+          <div>
+            <span class="eyebrow">2D Digital Schematic</span>
+            <h2>Logic Circuit</h2>
+          </div>
+        </div>
+
+        <p class="level-desc">
+          Design and simulate pure digital logic diagrams with gates, Multiplexers, Demultiplexers, Latches, and addressable RAM — then compile your schematic straight into a playable 3D domino machine!
+        </p>
+
+        <button id="btn-convert-dominoes" class="convert-btn" title="Compile this 2D schematic into a 3D physics domino machine">
+          <span class="convert-icon">▮→</span>
+          <span>Convert to Dominoes</span>
+        </button>
+
+        <div class="circuit-actions-row">
+          <button id="btn-circuit-step" class="secondary-btn" title="Pulse all CLOCK nodes one half-cycle">Step Clock</button>
+          <button id="btn-circuit-fit" class="secondary-btn" title="Center & zoom schematic">Fit View</button>
+          <button id="btn-circuit-clear" class="secondary-btn danger" title="Clear schematic canvas">Clear</button>
+        </div>
+
+        <div class="sandbox-section">
+          <h3>Circuit Presets</h3>
+          <div id="circuit-preset-list" class="blueprint-list"></div>
+        </div>
+
+        <div class="circuit-tips-card">
+          <span class="concept-tag">Quick Controls</span>
+          <p>
+            Click any <strong>Input Switch</strong> or <strong>RAM cell</strong> to toggle <code>0 / 1</code> live. Drag from a right <strong>output pin</strong> to a left <strong>input pin</strong> to wire (multiple wires fan out automatically). Right-click any gate or wire to delete.
+          </p>
         </div>
       </div>
     </aside>

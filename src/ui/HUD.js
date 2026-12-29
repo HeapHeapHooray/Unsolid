@@ -2,18 +2,23 @@ import { PART_DEFINITIONS, getPartDef } from '../parts/PartRegistry.js';
 import { CAMPAIGN_LEVELS } from '../campaign/levels.js';
 import { SHOWCASE_BLUEPRINTS } from '../campaign/blueprints.js';
 import { serializeBlueprint, deserializeBlueprint } from '../editor/Serializer.js';
+import { CIRCUIT_PARTS } from '../circuit/CircuitDefs.js';
+import { CIRCUIT_PRESETS } from '../circuit/circuitPresets.js';
+import { compileCircuitToDominoes } from '../circuit/DominoCompiler.js';
 
 const STORAGE_KEY = 'unsolid_completed_levels_v1';
 
 export class HUD {
-  constructor({ sceneManager, runner, editor, verifier, audio }) {
+  constructor({ sceneManager, runner, editor, verifier, audio, circuitEngine, circuitEditor }) {
     this.sceneManager = sceneManager;
     this.runner = runner;
     this.editor = editor;
     this.verifier = verifier;
     this.audio = audio;
+    this.circuitEngine = circuitEngine;
+    this.circuitEditor = circuitEditor;
 
-    this.mode = 'campaign'; // 'campaign' | 'sandbox'
+    this.mode = 'campaign'; // 'campaign' | 'sandbox' | 'circuit'
     this.currentLevelIndex = 0;
     this.completedLevels = this._loadCompleted();
     this.toastTimer = null;
@@ -21,6 +26,11 @@ export class HUD {
     this._cacheElements();
     this._bindEvents();
     this._renderBlueprints();
+    this._renderCircuitPalette();
+    this._renderCircuitPresets();
+    if (this.circuitEngine && CIRCUIT_PRESETS[0]) {
+      this.circuitEngine.load(CIRCUIT_PRESETS[0]);
+    }
     this.loadLevel(0);
   }
 
@@ -45,6 +55,22 @@ export class HUD {
     this.el = {
       btnModeCampaign: document.getElementById('btn-mode-campaign'),
       btnModeSandbox: document.getElementById('btn-mode-sandbox'),
+      btnModeCircuit: document.getElementById('btn-mode-circuit'),
+      circuitViewport: document.getElementById('circuit-viewport'),
+      dominoPaletteView: document.getElementById('domino-palette-view'),
+      circuitPaletteView: document.getElementById('circuit-palette-view'),
+      circuitSideView: document.getElementById('circuit-side-view'),
+      circuitPartList: document.getElementById('circuit-part-list'),
+      circuitPresetList: document.getElementById('circuit-preset-list'),
+      btnCircuitSelect: document.getElementById('btn-circuit-select'),
+      btnCircuitPlaceInd: document.getElementById('btn-circuit-place-ind'),
+      btnCircuitFitMini: document.getElementById('btn-circuit-fit-mini'),
+      btnCircuitDel: document.getElementById('btn-circuit-del'),
+      btnConvertDominoes: document.getElementById('btn-convert-dominoes'),
+      btnCircuitStep: document.getElementById('btn-circuit-step'),
+      btnCircuitFit: document.getElementById('btn-circuit-fit'),
+      btnCircuitClear: document.getElementById('btn-circuit-clear'),
+      metricEngine: document.getElementById('metric-engine'),
       btnPlay: document.getElementById('btn-play'),
       btnReset: document.getElementById('btn-reset'),
       btnVerify: document.getElementById('btn-verify'),
@@ -118,6 +144,49 @@ export class HUD {
     // Mode tabs
     this.el.btnModeCampaign.addEventListener('click', () => this.setMode('campaign'));
     this.el.btnModeSandbox.addEventListener('click', () => this.setMode('sandbox'));
+    this.el.btnModeCircuit.addEventListener('click', () => this.setMode('circuit'));
+
+    // 2D Logic Circuit controls
+    this.el.btnCircuitSelect.addEventListener('click', () => {
+      this.circuitEditor?.setPlaceType(null);
+    });
+    this.el.btnCircuitPlaceInd.addEventListener('click', () => {
+      if (!this.circuitEditor?.placeType) {
+        this.circuitEditor?.setPlaceType('AND');
+      }
+    });
+    this.el.btnCircuitFitMini.addEventListener('click', () => this.circuitEditor?.fitView());
+    this.el.btnCircuitFit.addEventListener('click', () => this.circuitEditor?.fitView());
+    this.el.btnCircuitDel.addEventListener('click', () => {
+      if (!this.circuitEditor?.deleteSelected()) {
+        this.showToast('Select a gate or wire first, or right-click it to delete');
+      }
+    });
+    this.el.btnCircuitStep.addEventListener('click', () => {
+      this.circuitEngine?.stepClock();
+      this.audio?.playLatchClick(this.circuitEngine?.clockPhase || 0);
+      this._updateCircuitMetrics();
+    });
+    this.el.btnCircuitClear.addEventListener('click', () => {
+      this.circuitEngine?.clear();
+      this._updatePlayButton(false);
+      this._updateCircuitMetrics();
+      this.showToast('Cleared 2D schematic canvas');
+    });
+    this.el.btnConvertDominoes.addEventListener('click', () => this._convertCircuitToDominoes());
+
+    if (this.circuitEngine) {
+      this.circuitEngine.onChange = () => {
+        if (this.mode === 'circuit') this._updateCircuitMetrics();
+      };
+      this.circuitEngine.onOutputRising = () => {
+        this.audio?.playBellChime(2);
+      };
+    }
+    if (this.circuitEditor) {
+      this.circuitEditor.onStateChange = () => this._syncCircuitUI();
+      this.circuitEditor.onNotify = (msg) => this.showToast(msg);
+    }
 
     // Simulation controls
     this.el.btnPlay.addEventListener('click', () => this._togglePlay());
@@ -261,6 +330,37 @@ export class HUD {
   _onKeyDown(e) {
     if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
 
+    if (this.mode === 'circuit') {
+      switch (e.key.toLowerCase()) {
+        case ' ':
+          e.preventDefault();
+          this._togglePlay();
+          break;
+        case 'delete':
+        case 'backspace':
+          e.preventDefault();
+          this.circuitEditor?.deleteSelected();
+          break;
+        case 'escape':
+          this.circuitEditor?.setPlaceType(null);
+          if (this.circuitEditor) {
+            this.circuitEditor.selectedNodeId = null;
+            this.circuitEditor.selectedWireId = null;
+          }
+          this._syncCircuitUI();
+          break;
+        case 'f':
+          this.circuitEditor?.fitView();
+          break;
+        case 'm': {
+          const muted = this.audio.toggleMute();
+          this.el.btnMute.textContent = muted ? '🔇' : '🔊';
+          break;
+        }
+      }
+      return;
+    }
+
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       if (e.shiftKey) this.editor.redo();
@@ -352,28 +452,66 @@ export class HUD {
     }
   }
 
-  setMode(mode) {
+  setMode(mode, { silent = false, skipBlueprintUnlock = false } = {}) {
     if (this.mode === mode) return;
     this.verifier.cancel();
-    this.mode = mode;
+    if (this.mode === 'circuit' && this.circuitEngine) {
+      this.circuitEngine.running = false;
+    }
+    if (mode === 'circuit') {
+      this.runner.pause();
+    }
 
+    this.mode = mode;
     const isCampaign = mode === 'campaign';
+    const isSandbox = mode === 'sandbox';
+    const isCircuit = mode === 'circuit';
+
     this.el.btnModeCampaign.classList.toggle('active', isCampaign);
-    this.el.btnModeSandbox.classList.toggle('active', !isCampaign);
+    this.el.btnModeSandbox.classList.toggle('active', isSandbox);
+    this.el.btnModeCircuit.classList.toggle('active', isCircuit);
+    this.el.btnModeCampaign.setAttribute('aria-selected', String(isCampaign));
+    this.el.btnModeSandbox.setAttribute('aria-selected', String(isSandbox));
+    this.el.btnModeCircuit.setAttribute('aria-selected', String(isCircuit));
+
+    this.el.circuitViewport.classList.toggle('hidden', !isCircuit);
+    this.el.dominoPaletteView.classList.toggle('hidden', isCircuit);
+    this.el.circuitPaletteView.classList.toggle('hidden', !isCircuit);
     this.el.campaignView.classList.toggle('hidden', !isCampaign);
-    this.el.sandboxView.classList.toggle('hidden', isCampaign);
+    this.el.sandboxView.classList.toggle('hidden', !isSandbox);
+    this.el.circuitSideView.classList.toggle('hidden', !isCircuit);
+    if (isCircuit) {
+      this.el.partInspector.classList.add('hidden');
+    }
+
     this.el.btnVerify.classList.toggle('hidden', !isCampaign);
+    this.el.btnPreserveEnergy.classList.toggle('hidden', isCircuit);
+    this.el.btnTopView.classList.toggle('hidden', isCircuit);
 
     if (isCampaign) {
+      if (this.el.metricEngine) this.el.metricEngine.textContent = 'Rapier3D WASM';
       this.loadLevel(this.currentLevelIndex);
-    } else {
+    } else if (isSandbox) {
+      if (this.el.metricEngine) this.el.metricEngine.textContent = 'Rapier3D WASM';
       this.editor.setAllowedTypes(null);
       this._renderPalette();
       this._syncEditorUI();
-      // Unlock all current parts so user can remix freely in Sandbox
-      const unlocked = this.runner.getBlueprint().map((p) => ({ ...p, locked: false }));
-      this.runner.setBlueprint(unlocked);
-      this.showToast('Sandbox mode — all mechanisms unlocked!');
+      if (!skipBlueprintUnlock) {
+        // Unlock all current parts so user can remix freely in Sandbox
+        const unlocked = this.runner.getBlueprint().map((p) => ({ ...p, locked: false }));
+        this.runner.setBlueprint(unlocked);
+      }
+      this._updatePlayButton(this.runner.running);
+      if (!silent) this.showToast('Sandbox mode — all mechanisms unlocked!');
+    } else if (isCircuit) {
+      if (this.el.metricEngine) this.el.metricEngine.textContent = '2D Digital Logic';
+      this._updatePlayButton(Boolean(this.circuitEngine?.running));
+      this._syncCircuitUI();
+      this._updateCircuitMetrics();
+      requestAnimationFrame(() => {
+        this.circuitEditor?.resize();
+        this.circuitEditor?.fitView();
+      });
     }
   }
 
@@ -385,9 +523,17 @@ export class HUD {
     this.mode = 'campaign';
     this.el.btnModeCampaign.classList.add('active');
     this.el.btnModeSandbox.classList.remove('active');
+    this.el.btnModeCircuit.classList.remove('active');
+    this.el.circuitViewport.classList.add('hidden');
+    this.el.dominoPaletteView.classList.remove('hidden');
+    this.el.circuitPaletteView.classList.add('hidden');
     this.el.campaignView.classList.remove('hidden');
     this.el.sandboxView.classList.add('hidden');
+    this.el.circuitSideView.classList.add('hidden');
     this.el.btnVerify.classList.remove('hidden');
+    this.el.btnPreserveEnergy.classList.remove('hidden');
+    this.el.btnTopView.classList.remove('hidden');
+    if (this.el.metricEngine) this.el.metricEngine.textContent = 'Rapier3D WASM';
 
     this.el.levelChapter.textContent = lvl.chapter;
     this.el.levelTitle.textContent = lvl.title;
@@ -533,6 +679,13 @@ export class HUD {
   }
 
   _togglePlay() {
+    if (this.mode === 'circuit') {
+      if (!this.circuitEngine) return;
+      this.circuitEngine.running = !this.circuitEngine.running;
+      this._updatePlayButton(this.circuitEngine.running);
+      this._updateCircuitMetrics();
+      return;
+    }
     if (this.verifier.isRunning) {
       this.verifier.cancel();
       return;
@@ -542,11 +695,137 @@ export class HUD {
   }
 
   _resetMachine() {
+    if (this.mode === 'circuit') {
+      if (!this.circuitEngine) return;
+      this.circuitEngine.running = false;
+      this.circuitEngine.clockPhase = 0;
+      this.circuitEngine.clockAccum = 0;
+      this.circuitEngine.tickCount = 0;
+      for (const n of this.circuitEngine.nodes) {
+        if (n.type === 'CLOCK') n.state.value = 0;
+        if (n.type === 'SR_LATCH') n.state.q = 0;
+      }
+      this.circuitEngine.evaluate(false);
+      this._updatePlayButton(false);
+      this._updateCircuitMetrics();
+      this.showToast('Reset 2D clock & latches');
+      return;
+    }
     this.verifier.cancel();
     this.runner.reset();
     this._updatePlayButton(false);
     this.el.statusDot.className = 'status-dot idle';
     this.el.statusText.textContent = 'Reset to upright state';
+  }
+
+  _renderCircuitPalette() {
+    const container = this.el.circuitPartList;
+    if (!container) return;
+    container.innerHTML = '';
+
+    const categories = [];
+    for (const def of CIRCUIT_PARTS) {
+      if (!categories.includes(def.category)) categories.push(def.category);
+    }
+
+    for (const cat of categories) {
+      const label = document.createElement('div');
+      label.className = 'part-category-label';
+      label.textContent = cat;
+      container.appendChild(label);
+
+      for (const def of CIRCUIT_PARTS.filter((d) => d.category === cat)) {
+        const btn = document.createElement('button');
+        btn.className = 'part-card';
+        btn.dataset.circuitType = def.type;
+        btn.innerHTML = `
+          <div class="circuit-swatch" style="background:${def.color}">${def.short}</div>
+          <div class="part-info">
+            <div class="part-name">${def.name}</div>
+            <div class="part-role">${def.role}</div>
+          </div>
+        `;
+        btn.addEventListener('click', () => {
+          const next = this.circuitEditor?.placeType === def.type ? null : def.type;
+          this.circuitEditor?.setPlaceType(next);
+        });
+        container.appendChild(btn);
+      }
+    }
+  }
+
+  _renderCircuitPresets() {
+    const list = this.el.circuitPresetList;
+    if (!list) return;
+    list.innerHTML = '';
+    for (const preset of CIRCUIT_PRESETS) {
+      const card = document.createElement('button');
+      card.className = 'blueprint-card';
+      card.innerHTML = `
+        <div class="blueprint-card-title">${preset.name}</div>
+        <div class="blueprint-card-desc">${preset.description}</div>
+      `;
+      card.addEventListener('click', () => {
+        this.circuitEngine?.load(preset);
+        this.circuitEditor?.setPlaceType(null);
+        this.circuitEditor?.fitView();
+        this._updatePlayButton(false);
+        this._updateCircuitMetrics();
+        this.showToast(`Loaded "${preset.name}" — toggle inputs live or click Convert to Dominoes!`);
+      });
+      list.appendChild(card);
+    }
+  }
+
+  _syncCircuitUI() {
+    const placing = Boolean(this.circuitEditor?.placeType);
+    this.el.btnCircuitSelect?.classList.toggle('active', !placing);
+    this.el.btnCircuitPlaceInd?.classList.toggle('active', placing);
+    const cards = this.el.circuitPartList?.querySelectorAll('.part-card') || [];
+    cards.forEach((c) => {
+      c.classList.toggle('selected', c.dataset.circuitType === this.circuitEditor?.placeType);
+    });
+  }
+
+  _updateCircuitMetrics() {
+    if (!this.circuitEngine || this.mode !== 'circuit') return;
+    const nodes = this.circuitEngine.nodes.length;
+    const wires = this.circuitEngine.wires.length;
+    const highOutputs = this.circuitEngine.nodes.filter((n) => n.type === 'OUTPUT' && n.state.value).length;
+
+    this.el.metricParts.textContent = `${nodes} gates`;
+    this.el.metricToppled.textContent = `${wires} wires`;
+    this.el.metricBells.textContent = `${highOutputs} HIGH`;
+    this.el.metricTime.textContent = `${this.circuitEngine.tickCount} clk`;
+
+    this.el.statusDot.className = `status-dot ${this.circuitEngine.running ? 'running' : 'idle'}`;
+    this.el.statusText.textContent = this.circuitEngine.running
+      ? 'Simulating 2D digital clock… (click switches live)'
+      : '2D Digital Schematic ready — click switches live or Convert to Dominoes!';
+  }
+
+  _convertCircuitToDominoes() {
+    if (!this.circuitEngine || this.circuitEngine.nodes.length === 0) {
+      this.showToast('Add some gates or load a preset before converting!');
+      return;
+    }
+
+    const compiled = compileCircuitToDominoes(this.circuitEngine);
+    if (!compiled.parts.length) {
+      this.showToast('Nothing to compile — add inputs, gates, or outputs!');
+      return;
+    }
+
+    // Switch into Sandbox 3D workbench and load the compiled contraption!
+    this.setMode('sandbox', { silent: true, skipBlueprintUnlock: true });
+    this.editor.clearHistory();
+    this.runner.setBlueprint(compiled.parts);
+    this.sceneManager.frameMachine(compiled.parts);
+
+    const { gates, bridges, dominoes, droppedCycles } = compiled.stats;
+    const bridgeTxt = bridges > 0 ? `, ${bridges} 3D bridge${bridges === 1 ? '' : 's'}` : '';
+    const cycleTxt = droppedCycles > 0 ? ` (${droppedCycles} feedback edge omitted)` : '';
+    this.showToast(`Compiled to 3D Dominoes: ${gates} gates${bridgeTxt}, ${dominoes} dominoes${cycleTxt} — press Play!`);
   }
 
   async _runVerification() {

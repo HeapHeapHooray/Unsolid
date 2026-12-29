@@ -226,7 +226,7 @@ export class PhysicsWorld {
     // Large solid workbench slab whose top surface lies exactly at y = 0
     const rbDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.5, 0);
     const rb = this.world.createRigidBody(rbDesc);
-    const colDesc = RAPIER.ColliderDesc.cuboid(120, 0.5, 120)
+    const colDesc = RAPIER.ColliderDesc.cuboid(450, 0.5, 450)
       .setFriction(0.72)
       .setRestitution(0.04)
       .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Max);

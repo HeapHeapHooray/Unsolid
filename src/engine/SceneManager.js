@@ -1,16 +1,16 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-export const BOARD_WIDTH = 44;
-export const BOARD_DEPTH = 32;
+export let BOARD_WIDTH = 44;
+export let BOARD_DEPTH = 32;
 
 /**
  * Generates a warm architectural birch/drafting-table canvas texture with grid lines.
  */
-function createWorkbenchTexture() {
-  const scale = 32; // pixels per world unit
-  const w = BOARD_WIDTH * scale;
-  const h = BOARD_DEPTH * scale;
+function createWorkbenchTexture(boardW = BOARD_WIDTH, boardD = BOARD_DEPTH) {
+  const scale = Math.max(4, Math.min(32, Math.floor(2048 / Math.max(boardW, boardD))));
+  const w = Math.round(boardW * scale);
+  const h = Math.round(boardD * scale);
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -40,12 +40,12 @@ function createWorkbenchTexture() {
   ctx.strokeStyle = 'rgba(105, 86, 65, 0.11)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  for (let x = 0; x <= BOARD_WIDTH; x++) {
+  for (let x = 0; x <= boardW; x++) {
     const px = x * scale + 0.5;
     ctx.moveTo(px, 0);
     ctx.lineTo(px, h);
   }
-  for (let z = 0; z <= BOARD_DEPTH; z++) {
+  for (let z = 0; z <= boardD; z++) {
     const pz = z * scale + 0.5;
     ctx.moveTo(0, pz);
     ctx.lineTo(w, pz);
@@ -56,12 +56,12 @@ function createWorkbenchTexture() {
   ctx.strokeStyle = 'rgba(105, 86, 65, 0.22)';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  for (let x = 0; x <= BOARD_WIDTH; x += 4) {
+  for (let x = 0; x <= boardW; x += 4) {
     const px = x * scale + 0.5;
     ctx.moveTo(px, 0);
     ctx.lineTo(px, h);
   }
-  for (let z = 0; z <= BOARD_DEPTH; z += 4) {
+  for (let z = 0; z <= boardD; z += 4) {
     const pz = z * scale + 0.5;
     ctx.moveTo(0, pz);
     ctx.lineTo(w, pz);
@@ -133,8 +133,9 @@ export class SceneManager {
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 180);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 900);
     this.camera.position.set(0, 18, 20);
+    this.scene.fog = new THREE.Fog('#dfd7ca', 80, 320);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setSize(width, height);
@@ -151,7 +152,7 @@ export class SceneManager {
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.46;
     this.controls.minDistance = 5;
-    this.controls.maxDistance = 52;
+    this.controls.maxDistance = 380;
     this.controls.target.set(0, 0, 0);
     this.controls.mouseButtons = {
       LEFT: null,
@@ -184,19 +185,20 @@ export class SceneManager {
     this.scene.add(hemi);
 
     const sun = new THREE.DirectionalLight('#fff5e4', 1.45);
-    sun.position.set(16, 28, 18);
+    sun.position.set(22, 38, 24);
     sun.castShadow = true;
     sun.shadow.mapSize.width = 2048;
     sun.shadow.mapSize.height = 2048;
     sun.shadow.camera.near = 2;
-    sun.shadow.camera.far = 75;
-    const d = 24;
+    sun.shadow.camera.far = 160;
+    const d = 32;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
     sun.shadow.camera.bottom = -d;
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.025;
+    this.sunLight = sun;
     this.scene.add(sun);
 
     const rim = new THREE.DirectionalLight('#cce3ef', 0.42);
@@ -205,9 +207,40 @@ export class SceneManager {
   }
 
   _setupWorkbench() {
-    // Ground top surface mesh (raycast target at y = 0)
-    const boardGeo = new THREE.BoxGeometry(BOARD_WIDTH, 0.8, BOARD_DEPTH);
-    const boardTex = createWorkbenchTexture();
+    this.workbenchGroup = new THREE.Group();
+    this.workbenchGroup.name = 'WorkbenchGroup';
+    this.scene.add(this.workbenchGroup);
+
+    // Soft studio floor below table for visual depth
+    const floorGeo = new THREE.PlaneGeometry(1400, 1400);
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: '#d5cbbd',
+      roughness: 0.95,
+      metalness: 0.0,
+    });
+    const floor = new THREE.Mesh(floorGeo, floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -3.5;
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    this.resizeWorkbench(44, 32);
+  }
+
+  resizeWorkbench(width = 44, depth = 32) {
+    const w = Math.max(44, Math.ceil(width / 4) * 4);
+    const d = Math.max(32, Math.ceil(depth / 4) * 4);
+    if (this.workbenchMesh && BOARD_WIDTH === w && BOARD_DEPTH === d) return;
+
+    BOARD_WIDTH = w;
+    BOARD_DEPTH = d;
+
+    while (this.workbenchGroup.children.length > 0) {
+      this.workbenchGroup.remove(this.workbenchGroup.children[0]);
+    }
+
+    const boardGeo = new THREE.BoxGeometry(w, 0.8, d);
+    const boardTex = createWorkbenchTexture(w, d);
     const topMat = new THREE.MeshStandardMaterial({
       map: boardTex,
       roughness: 0.78,
@@ -225,9 +258,8 @@ export class SceneManager {
     this.workbenchMesh.position.set(0, -0.4, 0);
     this.workbenchMesh.receiveShadow = true;
     this.workbenchMesh.name = 'Workbench';
-    this.scene.add(this.workbenchMesh);
+    this.workbenchGroup.add(this.workbenchMesh);
 
-    // Subtle brass trim frame around the board
     const trimMat = new THREE.MeshStandardMaterial({
       color: '#b88b43',
       roughness: 0.36,
@@ -235,28 +267,28 @@ export class SceneManager {
     });
     const trimThick = 0.18;
     const trimH = 0.24;
-    const north = new THREE.Mesh(new THREE.BoxGeometry(BOARD_WIDTH + trimThick * 2, trimH, trimThick), trimMat);
-    north.position.set(0, -0.05, -BOARD_DEPTH / 2 - trimThick / 2);
+    const north = new THREE.Mesh(new THREE.BoxGeometry(w + trimThick * 2, trimH, trimThick), trimMat);
+    north.position.set(0, -0.05, -d / 2 - trimThick / 2);
     const south = north.clone();
-    south.position.z = BOARD_DEPTH / 2 + trimThick / 2;
-    const west = new THREE.Mesh(new THREE.BoxGeometry(trimThick, trimH, BOARD_DEPTH), trimMat);
-    west.position.set(-BOARD_WIDTH / 2 - trimThick / 2, -0.05, 0);
+    south.position.z = d / 2 + trimThick / 2;
+    const west = new THREE.Mesh(new THREE.BoxGeometry(trimThick, trimH, d), trimMat);
+    west.position.set(-w / 2 - trimThick / 2, -0.05, 0);
     const east = west.clone();
-    east.position.x = BOARD_WIDTH / 2 + trimThick / 2;
-    this.scene.add(north, south, west, east);
+    east.position.x = w / 2 + trimThick / 2;
+    this.workbenchGroup.add(north, south, west, east);
 
-    // Soft studio floor below table for visual depth
-    const floorGeo = new THREE.PlaneGeometry(180, 180);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: '#d5cbbd',
-      roughness: 0.95,
-      metalness: 0.0,
-    });
-    const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -3.5;
-    floor.receiveShadow = true;
-    this.scene.add(floor);
+    if (this.sunLight) {
+      const sd = Math.max(28, Math.max(w, d) * 0.62);
+      this.sunLight.shadow.camera.left = -sd;
+      this.sunLight.shadow.camera.right = sd;
+      this.sunLight.shadow.camera.top = sd;
+      this.sunLight.shadow.camera.bottom = -sd;
+      this.sunLight.shadow.camera.far = Math.max(180, sd * 2.5);
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
+    const maxSpan = Math.max(w, d);
+    this.scene.fog.near = Math.max(65, maxSpan * 1.15);
+    this.scene.fog.far = Math.max(220, maxSpan * 2.8);
   }
 
   toggleTopView() {
@@ -264,8 +296,9 @@ export class SceneManager {
     if (this.isTopView) {
       this.savedCameraPos.copy(this.camera.position);
       this.savedTarget.copy(this.controls.target);
+      const topH = Math.min(280, Math.max(30, Math.max(BOARD_WIDTH, BOARD_DEPTH) * 0.95));
       this.focusCamera(
-        new THREE.Vector3(this.controls.target.x, 30, this.controls.target.z + 0.01),
+        new THREE.Vector3(this.controls.target.x, topH, this.controls.target.z + 0.01),
         new THREE.Vector3(this.controls.target.x, 0, this.controls.target.z)
       );
     } else {
@@ -299,11 +332,18 @@ export class SceneManager {
     }
     const cx = (minX + maxX) / 2;
     const cz = (minZ + maxZ) / 2;
-    const span = Math.max(maxX - minX, maxZ - minZ, 8);
-    const dist = Math.min(Math.max(span * 1.15, 13), 30);
+    const spanX = maxX - minX;
+    const spanZ = maxZ - minZ;
+    // Auto-expand workbench if compiled circuit exceeds default 44x32 table
+    const neededW = Math.max(44, Math.ceil((Math.max(Math.abs(minX), Math.abs(maxX)) * 2 + 10) / 4) * 4);
+    const neededD = Math.max(32, Math.ceil((Math.max(Math.abs(minZ), Math.abs(maxZ)) * 2 + 10) / 4) * 4);
+    this.resizeWorkbench(neededW, neededD);
+
+    const span = Math.max(spanX, spanZ, 8);
+    const dist = Math.min(Math.max(span * 1.12, 13), 240);
     this.isTopView = false;
     this.focusCamera(
-      new THREE.Vector3(cx, dist * 0.78, cz + dist * 0.85),
+      new THREE.Vector3(cx, dist * 0.82, cz + dist * 0.86),
       new THREE.Vector3(cx, 0, cz)
     );
   }
