@@ -361,21 +361,45 @@ export class EditorController {
   }
 
   /**
-   * Finds the hovered/clicked part using 3D mesh raycasting PLUS a generous
-   * ground-proximity fallback so thin dominoes are never missed!
+   * Finds the hovered/clicked part using 3D mesh + InstancedMesh raycasting
+   * PLUS a fast ground-proximity fallback so thin dominoes are never missed!
    */
   _hitPartId(groundPt = null, maxFallbackDist = 0.48) {
+    // Fast ground-plane check on huge scenes avoids raycasting thousands of instanced matrices on mousemove
+    const bp = this.runner.getBlueprint();
+    const pt = groundPt || this._hitGround();
+    if (bp.length > 800) {
+      if (!pt) return null;
+      let bestId = null;
+      let bestDistSq = Math.pow(Math.max(maxFallbackDist, 0.95), 2);
+      for (let i = 0; i < bp.length; i++) {
+        const p = bp[i];
+        const dx = p.x - pt.x;
+        const dz = p.z - pt.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestId = p.id;
+        }
+      }
+      return bestId;
+    }
+
     const hits = this.raycaster.intersectObjects(this.sceneManager.machineGroup.children, true);
     for (const hit of hits) {
+      if (hit.object.userData?.isDominoBatch && hit.instanceId !== undefined) {
+        const partId = hit.object.userData.instanceToPartId?.[hit.instanceId];
+        if (partId) return partId;
+      }
       if (hit.object.userData?.partId) {
         return hit.object.userData.partId;
       }
     }
-    const pt = groundPt || this._hitGround();
     if (!pt) return null;
     let bestId = null;
     let bestDist = maxFallbackDist;
-    for (const p of this.runner.getBlueprint()) {
+    for (let i = 0; i < bp.length; i++) {
+      const p = bp[i];
       const d = Math.hypot(p.x - pt.x, p.z - pt.z);
       if (d < bestDist) {
         bestDist = d;

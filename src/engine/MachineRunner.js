@@ -1,9 +1,10 @@
 import { FIXED_DT } from './PhysicsWorld.js';
+import { DominoBatchRenderer } from './DominoBatchRenderer.js';
 import { getPartDef } from '../parts/PartRegistry.js';
 
 /**
- * Manages instantiation, fixed-timestep execution, Reset, and telemetry
- * for the active machine blueprint.
+ * Manages instantiation, InstancedMesh batching, active-set fixed-timestep execution,
+ * Reset, and throttled telemetry for the active machine blueprint.
  */
 export class MachineRunner {
   constructor(sceneManager, physicsWorld, audioEngine) {
@@ -13,13 +14,17 @@ export class MachineRunner {
 
     this.blueprint = []; // Canonical array of part data objects
     this.instances = []; // Live instantiated part controllers
+    this.alwaysStepInstances = []; // Mechanisms & hinged dominoes (always ticked)
+    this.activeDominoes = new Set(); // ONLY currently awake/falling/glowing standard dominoes
     this.instanceById = new Map();
+    this.dominoBatch = null;
 
     this.running = false;
     this.speed = 1.0;
     this.preserveEnergy = false;
     this.simTime = 0;
     this.accumulator = 0;
+    this._metricsAccum = 0;
 
     this.toppledCount = 0;
     this.totalBellHits = 0;
@@ -44,8 +49,11 @@ export class MachineRunner {
       ...partData,
       props: partData.props ? { ...partData.props } : {},
     });
-    if (!this.running) {
-      this._instantiateSingle(this.blueprint[this.blueprint.length - 1]);
+    const entry = this.blueprint[this.blueprint.length - 1];
+    const neededSlots = entry.type === 'domino' ? 1 : (entry.type === 'bridge' && !entry.props?.resettable ? 11 : 0);
+    if (!this.running && (neededSlots === 0 || (this.dominoBatch && this.dominoBatch.count + neededSlots <= this.dominoBatch.capacity))) {
+      this._instantiateSingle(entry);
+      this.dominoBatch?.flush();
       this._emitMetrics();
     } else {
       this.reset();
@@ -71,18 +79,39 @@ export class MachineRunner {
     this.running = false;
     this.simTime = 0;
     this.accumulator = 0;
+    this._metricsAccum = 0;
     this.toppledCount = 0;
     this.totalBellHits = 0;
     this.bellHitsByLabel = {};
 
-    // Clear 3D scene machine group
+    // Clear 3D scene machine group & dispose previous instanced batch
+    if (this.dominoBatch) {
+      this.dominoBatch.dispose();
+      this.dominoBatch = null;
+    }
     const group = this.sceneManager.machineGroup;
     while (group.children.length > 0) {
       group.remove(group.children[0]);
     }
     this.physics.clearDynamic();
     this.instances = [];
+    this.alwaysStepInstances = [];
+    this.activeDominoes.clear();
     this.instanceById.clear();
+
+    const isLargeScene = this.blueprint.length > 1500;
+    this.sceneManager.setPerformanceTier?.(isLargeScene);
+
+    // Pre-allocate InstancedMesh batch for all standard dominoes + bridge dominoes (+ headroom for Sandbox placement)
+    let batchSlots = 128;
+    for (const part of this.blueprint) {
+      if (part.type === 'domino') batchSlots += 1;
+      else if (part.type === 'bridge' && !part.props?.resettable) batchSlots += 11;
+    }
+    this.dominoBatch = new DominoBatchRenderer(batchSlots, {
+      enableShadows: !isLargeScene,
+    });
+    group.add(this.dominoBatch.group);
 
     for (const part of this.blueprint) {
       const effectivePart = {
@@ -98,6 +127,7 @@ export class MachineRunner {
       this._instantiateSingle(effectivePart);
     }
 
+    this.dominoBatch.flush();
     this._emitMetrics();
   }
 
@@ -109,6 +139,13 @@ export class MachineRunner {
       physics: this.physics,
       sceneGroup: this.sceneManager.machineGroup,
       audio: this.audio,
+      dominoBatch: this.dominoBatch,
+      activateDomino: (dInst) => {
+        this.activeDominoes.add(dInst);
+      },
+      deactivateDomino: (dInst) => {
+        this.activeDominoes.delete(dInst);
+      },
       callbacks: {
         onDominoToppled: () => {
           this.toppledCount += 1;
@@ -121,6 +158,9 @@ export class MachineRunner {
     });
 
     this.instances.push(inst);
+    if (!inst.isLazyDomino) {
+      this.alwaysStepInstances.push(inst);
+    }
     this.instanceById.set(partData.id, inst);
     return inst;
   }
@@ -155,50 +195,72 @@ export class MachineRunner {
   }
 
   /**
-   * Advances simulation by a real-time frame delta (scaled by speed multiplier).
+   * Advances simulation by a real-time frame delta (scaled by speed multiplier)
+   * with a frame-time budget guard so camera orbit & UI stay 60 FPS even at 16x speed.
    */
   update(realDt) {
     const clampedDt = Math.min(realDt, 0.05);
     if (this.running) {
       this.accumulator += clampedDt * this.speed;
-      // Scale sub-step budget with speed multiplier so 4x-16x run at full speed
       let steps = 0;
       const maxSteps = Math.min(160, Math.max(24, Math.ceil(this.speed * 8)));
+      const tStart = performance.now();
       while (this.accumulator >= FIXED_DT && steps < maxSteps) {
         this.stepOnce(FIXED_DT);
         this.accumulator -= FIXED_DT;
         steps++;
+        // Keep UI & camera orbit silky smooth on huge scenes
+        if ((steps & 3) === 0 && performance.now() - tStart > 12.0) {
+          this.accumulator = 0;
+          break;
+        }
       }
       if (steps === maxSteps) this.accumulator = 0;
     }
 
-    for (const inst of this.instances) {
-      inst.syncVisuals?.(clampedDt * (this.running ? this.speed : 1));
+    const visDt = clampedDt * (this.running ? this.speed : 1);
+    for (let i = 0; i < this.alwaysStepInstances.length; i++) {
+      this.alwaysStepInstances[i].syncVisuals?.(visDt);
     }
+    for (const dInst of this.activeDominoes) {
+      dInst.syncVisuals?.(visDt);
+    }
+    this.dominoBatch?.flush();
 
     if (this.running) {
-      this._emitMetrics();
+      this._metricsAccum += clampedDt;
+      if (this._metricsAccum >= 0.065) {
+        this._metricsAccum = 0;
+        this._emitMetrics();
+      }
     }
   }
 
   /**
    * Single deterministic physics step (also used by fast headless LevelVerifier!).
+   * Steps ONLY mechanisms + currently awake falling dominoes instead of all 10k parts!
    */
   stepOnce(dt = FIXED_DT) {
     this.simTime += dt;
     const stepOpts = { preserveEnergy: this.preserveEnergy };
-    for (const inst of this.instances) {
-      inst.stepPhysics?.(dt, this.simTime, stepOpts);
+    for (let i = 0; i < this.alwaysStepInstances.length; i++) {
+      this.alwaysStepInstances[i].stepPhysics?.(dt, this.simTime, stepOpts);
+    }
+    for (const dInst of this.activeDominoes) {
+      dInst.stepPhysics?.(dt, this.simTime, stepOpts);
     }
     this.physics.step(dt);
-    for (const inst of this.instances) {
-      inst.postPhysics?.();
+    for (let i = 0; i < this.alwaysStepInstances.length; i++) {
+      this.alwaysStepInstances[i].postPhysics?.();
+    }
+    for (const dInst of this.activeDominoes) {
+      dInst.postPhysics?.();
     }
   }
 
   getBellCounts() {
     const counts = {};
-    for (const inst of this.instances) {
+    for (const inst of this.alwaysStepInstances) {
       if (inst.type === 'bell') {
         const lbl = inst.label || 'OUT';
         counts[lbl] = (counts[lbl] || 0) + inst.getHitCount();

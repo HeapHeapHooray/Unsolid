@@ -131,6 +131,7 @@ export function createSplitterPart(data, ctx) {
           for (const t of tiles) {
             t.guard.rearm();
             t.toppled = false;
+            syncMeshToBody(t.mesh, t.body);
           }
           anyToppled = false;
           groupIdleTimer = 0;
@@ -142,7 +143,9 @@ export function createSplitterPart(data, ctx) {
     },
     syncVisuals(dt) {
       for (const t of tiles) {
-        syncMeshToBody(t.mesh, t.body);
+        if (!t.guard.armed && !t.body.isSleeping) {
+          syncMeshToBody(t.mesh, t.body);
+        }
         if (t.glow > 0) {
           t.glow = Math.max(0, t.glow - dt * 2.0);
           t.mesh.userData.glowMaterial.emissive.set('#e59332');
@@ -158,7 +161,7 @@ export function createSplitterPart(data, ctx) {
  * Tunnel clearance along X is 1.24 units tall (> 1.0 domino height) so ground waves pass cleanly under!
  */
 export function createBridgePart(data, ctx) {
-  const { physics, sceneGroup, audio, callbacks } = ctx;
+  const { physics, sceneGroup, audio, callbacks, dominoBatch } = ctx;
   const root = new THREE.Group();
 
   const frame = new THREE.Group();
@@ -238,26 +241,34 @@ export function createBridgePart(data, ctx) {
 
   root.add(frame);
 
-  // Calibrated dominoes along every step of the bridge
+  // Calibrated dominoes along every step of the bridge (uses InstancedMesh batch when non-resettable!)
   const resettable = Boolean(data.props?.resettable);
   const tiles = stepSpecs.map((s) => {
-    const mesh = createDominoMesh({
-      color: resettable ? '#e5b95c' : '#eef2f5',
-      accentColor: resettable ? '#3a2c1c' : '#4c6278',
-      metalness: resettable ? 0.42 : 0.06,
-    });
-    root.add(mesh);
     const uprightPos = localToWorldPos(data, 0, s.h + DOMINO_H / 2, s.z);
     const uprightQuat = localToWorldQuat(data);
     const body = createDominoBody(physics, data, {
       lx: 0,
       ly: s.h + DOMINO_H / 2,
       lz: s.z,
+      startAsleep: true,
     });
+    let mesh = null;
+    let batchSlot = -1;
+    if (!resettable && dominoBatch) {
+      batchSlot = dominoBatch.addSlot(data.id, uprightPos, uprightQuat, '#eef2f5');
+    }
+    if (batchSlot === -1) {
+      mesh = createDominoMesh({
+        color: resettable ? '#e5b95c' : '#eef2f5',
+        accentColor: resettable ? '#3a2c1c' : '#4c6278',
+        metalness: resettable ? 0.42 : 0.06,
+      });
+      root.add(mesh);
+      syncMeshToBody(mesh, body);
+    }
     const guard = attachArmGuard(body, uprightPos, uprightQuat, { strikeImpulse: 2.8 });
-    syncMeshToBody(mesh, body);
     bodies.push(body);
-    return { mesh, body, guard, uprightPos, uprightQuat, toppled: false, resetTimer: 0, glow: 0 };
+    return { mesh, batchSlot, body, guard, uprightPos, uprightQuat, toppled: false, resetTimer: 0, glow: 0 };
   });
 
   tagPartGroup(root, data.id);
@@ -279,6 +290,7 @@ export function createBridgePart(data, ctx) {
           t.guard.lockIfArmed();
           continue;
         }
+        if (t.body.isSleeping && !resettable) continue;
         if (opts?.preserveEnergy) {
           applyKineticPreservation(t.body, 8.6);
         }
@@ -298,6 +310,7 @@ export function createBridgePart(data, ctx) {
           for (const t of tiles) {
             t.guard.rearm();
             t.toppled = false;
+            if (t.mesh) syncMeshToBody(t.mesh, t.body);
           }
           anyToppled = false;
           groupIdleTimer = 0;
@@ -309,11 +322,21 @@ export function createBridgePart(data, ctx) {
     },
     syncVisuals(dt) {
       for (const t of tiles) {
-        syncMeshToBody(t.mesh, t.body);
+        if (!t.guard.armed && !t.body.isSleeping) {
+          if (t.batchSlot !== -1) {
+            dominoBatch.setTransform(t.batchSlot, t.body.position, t.body.quaternion);
+          } else if (t.mesh) {
+            syncMeshToBody(t.mesh, t.body);
+          }
+        }
         if (t.glow > 0) {
           t.glow = Math.max(0, t.glow - dt * 2.0);
-          t.mesh.userData.glowMaterial.emissive.set('#6aa3d6');
-          t.mesh.userData.glowMaterial.emissiveIntensity = t.glow * 0.65;
+          if (t.batchSlot !== -1) {
+            dominoBatch.setGlowBlend(t.batchSlot, '#eef2f5', '#6aa3d6', t.glow * 0.65);
+          } else if (t.mesh) {
+            t.mesh.userData.glowMaterial.emissive.set('#6aa3d6');
+            t.mesh.userData.glowMaterial.emissiveIntensity = t.glow * 0.65;
+          }
         }
       }
     },

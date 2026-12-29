@@ -111,6 +111,7 @@ export function attachArmGuard(body, uprightPos, uprightQuat, {
   strikeImpulse = 2.4,
   forwardOnly = false,
   canUnarm = null,
+  onUnarm = null,
 } = {}) {
   const state = { armed: true };
   body.userData = { ...(body.userData || {}), isDomino: true, armed: true };
@@ -125,23 +126,35 @@ export function attachArmGuard(body, uprightPos, uprightQuat, {
   const latZ = -fwdX;
 
   function lockUpright() {
-    body.setPosition(uprightPos.x, uprightPos.y, uprightPos.z);
-    body.setQuaternion(uprightQuat.x, uprightQuat.y, uprightQuat.z, uprightQuat.w);
-    body.setVelocity(0, 0, 0);
-    body.setAngularVelocity(0, 0, 0);
-    body.zeroForces();
+    if (body.lockQuiet) {
+      body.lockQuiet(uprightPos, uprightQuat);
+    } else {
+      body.setPosition(uprightPos.x, uprightPos.y, uprightPos.z);
+      body.setQuaternion(uprightQuat.x, uprightQuat.y, uprightQuat.z, uprightQuat.w);
+      body.setVelocity(0, 0, 0);
+      body.setAngularVelocity(0, 0, 0);
+      body.zeroForces();
+    }
   }
+
+  // Start immediately asleep at exact upright pose (zero solver cost while armed!)
+  lockUpright();
+  body.userData._reSleepArmed = () => {
+    if (state.armed) lockUpright();
+  };
 
   function unarm(dirX = 0, dirZ = 0, impulseMag = strikeImpulse) {
     if (!state.armed) return false;
     state.armed = false;
     body.userData.armed = false;
+    body.wake?.();
     if (impulseMag > 0 && (dirX !== 0 || dirZ !== 0)) {
       const len = Math.hypot(dirX, dirZ) || 1;
       const nx = dirX / len;
       const nz = dirZ / len;
       body.applyImpulseAtOffset(nx * impulseMag, 0.04, nz * impulseMag, 0, 0.32, 0);
     }
+    onUnarm?.();
     return true;
   }
 
@@ -228,7 +241,8 @@ export function attachArmGuard(body, uprightPos, uprightQuat, {
       return state.armed;
     },
     lockIfArmed() {
-      if (state.armed) lockUpright();
+      // Zero WASM calls while body is already asleep at upright pose!
+      if (state.armed && !body.isSleeping) lockUpright();
     },
     unarm,
     rearm,
@@ -253,6 +267,38 @@ export const MATERIALS = {
   slate: new THREE.MeshStandardMaterial({ color: '#5a6672', roughness: 0.62, metalness: 0.12 }),
 };
 
+// Shared cached domino geometries so mechanism tiles reuse GPU buffers instead of allocating thousands
+const _dominoGeoCache = new Map();
+function getSharedDominoGeos(width, height, depth) {
+  const key = `${width.toFixed(3)}|${height.toFixed(3)}|${depth.toFixed(3)}`;
+  let entry = _dominoGeoCache.get(key);
+  if (!entry) {
+    const dotGeo = new THREE.CylinderGeometry(0.036, 0.036, depth + 0.01, 10);
+    dotGeo.rotateX(Math.PI / 2);
+    entry = {
+      tileGeo: new THREE.BoxGeometry(width, height, depth),
+      bandGeo: new THREE.BoxGeometry(width * 0.76, 0.032, depth + 0.008),
+      dotGeo,
+    };
+    _dominoGeoCache.set(key, entry);
+  }
+  return entry;
+}
+
+const _bandMatCache = new Map();
+function getSharedBandMat(accentColor) {
+  let mat = _bandMatCache.get(accentColor);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      color: accentColor,
+      roughness: 0.35,
+      metalness: 0.55,
+    });
+    _bandMatCache.set(accentColor, mat);
+  }
+  return mat;
+}
+
 /**
  * Builds a tactile domino Three.js mesh with subtle inlaid detail & glow-capable material.
  */
@@ -266,6 +312,7 @@ export function createDominoMesh({
   roughness = 0.44,
 } = {}) {
   const group = new THREE.Group();
+  const { tileGeo, bandGeo, dotGeo } = getSharedDominoGeos(width, height, depth);
 
   const bodyMat = new THREE.MeshStandardMaterial({
     color,
@@ -275,21 +322,15 @@ export function createDominoMesh({
     emissiveIntensity: 0,
   });
 
-  const tile = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), bodyMat);
+  const tile = new THREE.Mesh(tileGeo, bodyMat);
   tile.castShadow = true;
   tile.receiveShadow = true;
   group.add(tile);
 
-  const bandMat = new THREE.MeshStandardMaterial({
-    color: accentColor,
-    roughness: 0.35,
-    metalness: 0.55,
-  });
-  const band = new THREE.Mesh(new THREE.BoxGeometry(width * 0.76, 0.032, depth + 0.008), bandMat);
+  const bandMat = getSharedBandMat(accentColor);
+  const band = new THREE.Mesh(bandGeo, bandMat);
   group.add(band);
 
-  const dotGeo = new THREE.CylinderGeometry(0.036, 0.036, depth + 0.01, 10);
-  dotGeo.rotateX(Math.PI / 2);
   const dotTop = new THREE.Mesh(dotGeo, bandMat);
   dotTop.position.y = height * 0.24;
   const dotBot = new THREE.Mesh(dotGeo, bandMat);
@@ -312,6 +353,7 @@ export function createDominoBody(physics, part, {
   height = DOMINO_H,
   depth = DOMINO_D,
   mass = 1.0,
+  startAsleep = true,
 } = {}) {
   const pos = localToWorldPos(part, lx, ly, lz);
   const quat = localToWorldQuat(part, extraY);
@@ -326,6 +368,8 @@ export function createDominoBody(physics, part, {
     linearDamping: 0.015,
     angularDamping: 0.02,
     trackCollisions: true,
+    canSleep: true,
+    startAsleep,
     userData: { isDomino: true },
   });
 }

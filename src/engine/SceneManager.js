@@ -291,6 +291,20 @@ export class SceneManager {
     this.scene.fog.far = Math.max(220, maxSpan * 2.8);
   }
 
+  /**
+   * Dynamically adjusts renderer fillrate & shadow quality for massive compiled machines (e.g. RAM).
+   */
+  setPerformanceTier(isLargeScene) {
+    const targetPr = isLargeScene ? Math.min(window.devicePixelRatio || 1, 1.25) : Math.min(window.devicePixelRatio || 1, 2);
+    if (this.renderer.getPixelRatio() !== targetPr) {
+      this.renderer.setPixelRatio(targetPr);
+      this._onResize();
+    }
+    if (this.sunLight) {
+      this.sunLight.castShadow = !isLargeScene;
+    }
+  }
+
   toggleTopView() {
     this.isTopView = !this.isTopView;
     if (this.isTopView) {

@@ -53,8 +53,9 @@ const MATERIAL_PRESETS = {
  * Keeps hot-loop position/quaternion/velocity synced cleanly with WASM.
  */
 export class PhysicsBody {
-  constructor(world, rb, collider, { mass = 0, isKinematic = false, userData = {} } = {}) {
+  constructor(world, physicsWorld, rb, collider, { mass = 0, isKinematic = false, userData = {} } = {}) {
     this._world = world;
+    this._physics = physicsWorld;
     this.rb = rb;
     this.collider = collider;
     this.mass = mass;
@@ -63,6 +64,7 @@ export class PhysicsBody {
     this.userData = { ...userData };
 
     this._collisionResponse = true;
+    this._sleeping = false;
     this._listeners = [];
 
     const t = rb.translation();
@@ -73,6 +75,51 @@ export class PhysicsBody {
     this.angularVelocity = { x: 0, y: 0, z: 0 };
     this.preVelocity = { x: 0, y: 0, z: 0 };
     this.preAngularVelocity = { x: 0, y: 0, z: 0 };
+  }
+
+  get isSleeping() {
+    return this._sleeping;
+  }
+
+  wake() {
+    if (!this.isDynamic) return;
+    this._sleeping = false;
+    this.rb.wakeUp();
+    this._physics?.activeDynamicBodies.add(this);
+  }
+
+  sleep() {
+    if (!this.isDynamic) return;
+    this._sleeping = true;
+    this.velocity.x = this.velocity.y = this.velocity.z = 0;
+    this.angularVelocity.x = this.angularVelocity.y = this.angularVelocity.z = 0;
+    this.preVelocity.x = this.preVelocity.y = this.preVelocity.z = 0;
+    this.preAngularVelocity.x = this.preAngularVelocity.y = this.preAngularVelocity.z = 0;
+    this.rb.setLinvel({ x: 0, y: 0, z: 0 }, false);
+    this.rb.setAngvel({ x: 0, y: 0, z: 0 }, false);
+    this.rb.resetForces(false);
+    this.rb.resetTorques(false);
+    this.rb.sleep();
+    this._physics?.activeDynamicBodies.delete(this);
+  }
+
+  /**
+   * Snaps a dynamic body to an exact upright pose and puts it straight to sleep
+   * with zero solver cost until struck.
+   */
+  lockQuiet(pos, quat) {
+    this.position.x = pos.x;
+    this.position.y = pos.y;
+    this.position.z = pos.z;
+    this.quaternion.x = quat.x;
+    this.quaternion.y = quat.y;
+    this.quaternion.z = quat.z;
+    this.quaternion.w = quat.w;
+    this.rb.setTranslation(pos, false);
+    this.rb.setRotation(quat, false);
+    if (this.isDynamic) {
+      this.sleep();
+    }
   }
 
   capturePreStepVelocity() {
@@ -139,7 +186,10 @@ export class PhysicsBody {
     this.velocity.y = y;
     this.velocity.z = z;
     if (this.isDynamic) {
-      this.rb.setLinvel({ x, y, z }, true);
+      if (this._sleeping && (x !== 0 || y !== 0 || z !== 0)) {
+        this.wake();
+      }
+      this.rb.setLinvel({ x, y, z }, !this._sleeping);
     }
   }
 
@@ -148,14 +198,17 @@ export class PhysicsBody {
     this.angularVelocity.y = y;
     this.angularVelocity.z = z;
     if (this.isDynamic) {
-      this.rb.setAngvel({ x, y, z }, true);
+      if (this._sleeping && (x !== 0 || y !== 0 || z !== 0)) {
+        this.wake();
+      }
+      this.rb.setAngvel({ x, y, z }, !this._sleeping);
     }
   }
 
   zeroForces() {
     if (this.isDynamic) {
-      this.rb.resetForces(true);
-      this.rb.resetTorques(true);
+      this.rb.resetForces(false);
+      this.rb.resetTorques(false);
     }
   }
 
@@ -164,6 +217,7 @@ export class PhysicsBody {
    */
   applyImpulseAtOffset(ix, iy, iz, ox = 0, oy = 0, oz = 0) {
     if (!this.isDynamic) return;
+    if (this._sleeping) this.wake();
     const t = this.rb.translation();
     this.rb.applyImpulseAtPoint(
       { x: ix, y: iy, z: iz },
@@ -216,6 +270,8 @@ export class PhysicsWorld {
     };
 
     this.dynamicBodies = new Set();
+    this.activeDynamicBodies = new Set();
+    this.kinematicBodies = new Set();
     this.managedBodies = new Set();
     this.bodyByColliderHandle = new Map();
 
@@ -231,14 +287,22 @@ export class PhysicsWorld {
       .setRestitution(0.04)
       .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Max);
     const col = this.world.createCollider(colDesc, rb);
-    this.groundBody = new PhysicsBody(this.world, rb, col, {
+    this.groundBody = new PhysicsBody(this.world, this, rb, col, {
       mass: 0,
       userData: { isStructure: true },
     });
     this.bodyByColliderHandle.set(col.handle, this.groundBody);
   }
 
-  _buildBodyDesc({ mass = 0, type = 'auto', position, quaternion, linearDamping = 0.015, angularDamping = 0.02 }) {
+  _buildBodyDesc({
+    mass = 0,
+    type = 'auto',
+    position,
+    quaternion,
+    linearDamping = 0.015,
+    angularDamping = 0.02,
+    canSleep = true,
+  }) {
     let rbDesc;
     const isKinematic = type === 'kinematic';
     if (isKinematic) {
@@ -247,7 +311,7 @@ export class PhysicsWorld {
       rbDesc = RAPIER.RigidBodyDesc.dynamic()
         .setLinearDamping(linearDamping)
         .setAngularDamping(angularDamping)
-        .setCanSleep(false);
+        .setCanSleep(canSleep);
     } else {
       rbDesc = RAPIER.RigidBodyDesc.fixed();
     }
@@ -283,13 +347,20 @@ export class PhysicsWorld {
     return colDesc;
   }
 
-  _registerBody(rbDesc, colDesc, { mass = 0, isKinematic = false, userData = {} }) {
+  _registerBody(rbDesc, colDesc, { mass = 0, isKinematic = false, startAsleep = false, userData = {} }) {
     const rb = this.world.createRigidBody(rbDesc);
     const col = this.world.createCollider(colDesc, rb);
-    const body = new PhysicsBody(this.world, rb, col, { mass, isKinematic, userData });
+    const body = new PhysicsBody(this.world, this, rb, col, { mass, isKinematic, userData });
     this.managedBodies.add(body);
     if (body.isDynamic) {
       this.dynamicBodies.add(body);
+      if (startAsleep) {
+        body.sleep();
+      } else {
+        this.activeDynamicBodies.add(body);
+      }
+    } else if (isKinematic) {
+      this.kinematicBodies.add(body);
     }
     this.bodyByColliderHandle.set(col.handle, body);
     return body;
@@ -305,17 +376,19 @@ export class PhysicsWorld {
     linearDamping = 0.015,
     angularDamping = 0.02,
     trackCollisions = false,
+    canSleep = true,
+    startAsleep = false,
     userData = {},
   }) {
     const { rbDesc, isKinematic } = this._buildBodyDesc({
-      mass, type, position, quaternion, linearDamping, angularDamping,
+      mass, type, position, quaternion, linearDamping, angularDamping, canSleep,
     });
     const colDesc = this._configureCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz), {
       mass: isKinematic ? 0 : mass,
       material,
       trackCollisions,
     });
-    return this._registerBody(rbDesc, colDesc, { mass, isKinematic, userData });
+    return this._registerBody(rbDesc, colDesc, { mass, isKinematic, startAsleep, userData });
   }
 
   createSphereBody({
@@ -329,7 +402,7 @@ export class PhysicsWorld {
     userData = {},
   }) {
     const { rbDesc, isKinematic } = this._buildBodyDesc({
-      mass, type: 'auto', position, linearDamping, angularDamping,
+      mass, type: 'auto', position, linearDamping, angularDamping, canSleep: false,
     });
     const colDesc = this._configureCollider(RAPIER.ColliderDesc.ball(radius), {
       mass,
@@ -364,6 +437,8 @@ export class PhysicsWorld {
     if (!body || !this.managedBodies.has(body)) return;
     this.bodyByColliderHandle.delete(body.collider.handle);
     this.dynamicBodies.delete(body);
+    this.activeDynamicBodies.delete(body);
+    this.kinematicBodies.delete(body);
     this.managedBodies.delete(body);
     this.world.removeRigidBody(body.rb);
   }
@@ -374,20 +449,30 @@ export class PhysicsWorld {
       this.world.removeRigidBody(body.rb);
     }
     this.dynamicBodies.clear();
+    this.activeDynamicBodies.clear();
+    this.kinematicBodies.clear();
     this.managedBodies.clear();
   }
 
   step(fixedDt = FIXED_DT) {
-    // Capture pre-impact velocities before Rapier resolves collision bounces
-    for (const body of this.managedBodies) {
+    // Capture pre-impact velocities ONLY for currently active dynamic & kinematic bodies!
+    for (const body of this.activeDynamicBodies) {
+      body.capturePreStepVelocity();
+    }
+    for (const body of this.kinematicBodies) {
       body.capturePreStepVelocity();
     }
 
     this.world.integrationParameters.dt = fixedDt;
     this.world.step(this.eventQueue);
 
-    // Sync updated poses/velocities from WASM for all dynamic bodies
-    for (const body of this.dynamicBodies) {
+    // Sync updated poses/velocities ONLY for currently active dynamic bodies (and auto-prune newly asleep bodies)!
+    for (const body of this.activeDynamicBodies) {
+      if (body.rb.isSleeping()) {
+        body._sleeping = true;
+        this.activeDynamicBodies.delete(body);
+        continue;
+      }
       body.syncFromWasm();
     }
 
@@ -402,6 +487,14 @@ export class PhysicsWorld {
 
       b1._emitCollide(b2);
       b2._emitCollide(b1);
+
+      // Re-sleep any armed domino that rejected a sub-threshold or disallowed bump!
+      if (b1.userData.armed && b1.isDynamic && b1.userData._reSleepArmed) {
+        b1.userData._reSleepArmed();
+      }
+      if (b2.userData.armed && b2.isDynamic && b2.userData._reSleepArmed) {
+        b2.userData._reSleepArmed();
+      }
     });
   }
 }

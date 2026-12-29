@@ -18,16 +18,11 @@ import {
 
 /**
  * Standard ivory domino tile — pure kinetic reactivity.
+ * Uses InstancedMesh batching + sleeping active-set physics so 10,000+ dominoes run at 60 FPS!
  */
 export function createStandardDomino(data, ctx) {
-  const { physics, sceneGroup, audio, callbacks } = ctx;
-  const root = new THREE.Group();
-
-  const mesh = createDominoMesh({
-    color: data.locked ? '#ede4d4' : '#faf6ee',
-    accentColor: data.locked ? '#8d7960' : '#c58b32',
-  });
-  root.add(mesh);
+  const { physics, sceneGroup, audio, callbacks, dominoBatch, activateDomino, deactivateDomino } = ctx;
+  const baseColor = data.locked ? '#ede4d4' : '#faf6ee';
 
   const uprightPos = localToWorldPos(data, 0, DOMINO_H / 2, 0);
   const uprightQuat = localToWorldQuat(data);
@@ -35,27 +30,47 @@ export function createStandardDomino(data, ctx) {
     lx: 0,
     ly: DOMINO_H / 2,
     lz: 0,
+    startAsleep: true,
   });
-  const guard = attachArmGuard(body, uprightPos, uprightQuat, { strikeImpulse: 2.4 });
 
-  syncMeshToBody(mesh, body);
-  tagPartGroup(root, data.id);
-  sceneGroup.add(root);
+  // Use high-performance InstancedMesh slot when batch renderer is provided
+  let root = null;
+  let mesh = null;
+  let batchSlot = -1;
+  if (dominoBatch) {
+    batchSlot = dominoBatch.addSlot(data.id, uprightPos, uprightQuat, baseColor);
+  }
+  if (batchSlot === -1) {
+    root = new THREE.Group();
+    mesh = createDominoMesh({
+      color: baseColor,
+      accentColor: data.locked ? '#8d7960' : '#c58b32',
+    });
+    root.add(mesh);
+    syncMeshToBody(mesh, body);
+    tagPartGroup(root, data.id);
+    sceneGroup.add(root);
+  }
 
   let toppled = false;
   let glow = 0;
+  let restTimer = 0;
+  let settled = false;
 
-  return {
+  const inst = {
     id: data.id,
     type: 'domino',
     data,
     root,
     bodies: [body],
-    stepPhysics(_dt, _simTime, opts) {
+    isLazyDomino: true,
+    stepPhysics(dt, _simTime, opts) {
       if (guard.armed) {
         guard.lockIfArmed();
         return;
       }
+      if (settled) return;
+
       if (opts?.preserveEnergy) {
         applyKineticPreservation(body, 7.6);
       }
@@ -66,20 +81,67 @@ export function createStandardDomino(data, ctx) {
         audio?.playDominoClack(0.72, 1.0);
         callbacks?.onDominoToppled?.(data.id);
       }
+
+      // Auto-sleep fallen dominoes once flat and motionless so solved waves cost 0 CPU/WASM!
+      if (toppled && up < 0.42) {
+        const v = body.velocity;
+        const w = body.angularVelocity;
+        const speedSq = v.x * v.x + v.y * v.y + v.z * v.z;
+        const angSq = w.x * w.x + w.y * w.y + w.z * w.z;
+        if (speedSq < 0.05 && angSq < 0.08) {
+          restTimer += dt;
+          if (restTimer >= 0.42) {
+            settled = true;
+            body.sleep();
+            if (batchSlot !== -1) {
+              dominoBatch.setTransform(batchSlot, body.position, body.quaternion);
+            } else if (mesh) {
+              syncMeshToBody(mesh, body);
+            }
+          }
+        } else {
+          restTimer = 0;
+        }
+      }
     },
     postPhysics() {
       guard.lockIfArmed();
     },
     syncVisuals(dt) {
-      syncMeshToBody(mesh, body);
+      if (!settled && !guard.armed) {
+        if (batchSlot !== -1) {
+          dominoBatch.setTransform(batchSlot, body.position, body.quaternion);
+        } else if (mesh) {
+          syncMeshToBody(mesh, body);
+        }
+      }
       if (glow > 0) {
         glow = Math.max(0, glow - dt * 1.9);
-        const mat = mesh.userData.glowMaterial;
-        mat.emissive.set('#e59332');
-        mat.emissiveIntensity = glow * 0.65;
+        if (batchSlot !== -1) {
+          dominoBatch.setGlowBlend(batchSlot, baseColor, '#f5a638', glow * 0.72);
+        } else if (mesh) {
+          const mat = mesh.userData.glowMaterial;
+          mat.emissive.set('#e59332');
+          mat.emissiveIntensity = glow * 0.65;
+        }
+      }
+      // Remove from active loop once both physically settled and glow finished fading!
+      if (settled && glow <= 0) {
+        deactivateDomino?.(inst);
       }
     },
   };
+
+  const guard = attachArmGuard(body, uprightPos, uprightQuat, {
+    strikeImpulse: 2.4,
+    onUnarm: () => {
+      settled = false;
+      restTimer = 0;
+      activateDomino?.(inst);
+    },
+  });
+
+  return inst;
 }
 
 /**
