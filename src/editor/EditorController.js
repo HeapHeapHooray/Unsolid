@@ -141,6 +141,11 @@ export class EditorController {
     }
     this.tool = tool;
     this.hoverRing.visible = false;
+    const vp = this.sceneManager.container;
+    if (vp) {
+      vp.classList.toggle('tool-erase', tool === 'erase');
+      vp.classList.toggle('tool-select', tool === 'select');
+    }
     this._rebuildGhost();
     this.onStateChange?.();
   }
@@ -318,6 +323,22 @@ export class EditorController {
     const arrow = createArrowChevron('#c56a2d', 0.85);
     arrow.position.set(0, 0.03, fp.d / 2 + 0.35);
     this.ghostGroup.add(arrow);
+
+    // High-contrast floor target reticle around ghost so placement point stands out clearly
+    const ringR = Math.max(fp.w, fp.d) * 0.65 + 0.22;
+    const outerRing = new THREE.Mesh(
+      new THREE.RingGeometry(ringR - 0.04, ringR + 0.09, 32),
+      new THREE.MeshBasicMaterial({ color: '#1c1611', transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false })
+    );
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.y = 0.022;
+    const innerRing = new THREE.Mesh(
+      new THREE.RingGeometry(ringR - 0.02, ringR + 0.05, 32),
+      new THREE.MeshBasicMaterial({ color: '#ff7a24', transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false })
+    );
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.y = 0.028;
+    this.ghostGroup.add(outerRing, innerRing);
 
     this.ghostGroup.rotation.y = this.rotation;
   }

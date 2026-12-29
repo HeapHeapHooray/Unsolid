@@ -41,6 +41,7 @@ export class CircuitEditor {
 
   setPlaceType(type) {
     this.placeType = type;
+    this.canvas.classList.toggle('placing', Boolean(type));
     this.onStateChange?.();
   }
 
@@ -394,7 +395,35 @@ export class CircuitEditor {
     this._drawWires(ctx);
     this._drawPendingWire(ctx);
     this._drawNodes(ctx);
+    this._drawPlaceGhost(ctx);
 
+    ctx.restore();
+  }
+
+  _drawPlaceGhost(ctx) {
+    if (!this.placeType || this.draggingNode || this.wiringFrom || this.isPanning) return;
+    const def = getCircuitPartDef(this.placeType);
+    if (!def) return;
+    const gx = this._snap(this.pointerWorld.x);
+    const gy = this._snap(this.pointerWorld.y);
+
+    ctx.save();
+    ctx.translate(gx, gy);
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = def.color;
+    ctx.strokeStyle = '#1c1611';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.roundRect(-def.width / 2, -def.height / 2, def.width, def.height, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 11px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(def.short, 0, 0);
     ctx.restore();
   }
 
