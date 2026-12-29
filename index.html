@@ -271,6 +271,14 @@
           <div id="circuit-preset-list" class="blueprint-list"></div>
         </div>
 
+        <div class="sandbox-section">
+          <h3>Circuit JSON</h3>
+          <div class="blueprint-io-row">
+            <button id="btn-circuit-save-json" class="secondary-btn" title="Export or download this 2D circuit as JSON">Save JSON</button>
+            <button id="btn-circuit-load-json" class="secondary-btn" title="Load a 2D circuit from a JSON file or paste JSON">Load JSON</button>
+          </div>
+        </div>
+
         <div class="circuit-tips-card">
           <span class="concept-tag">Quick Controls</span>
           <p>
@@ -316,9 +324,12 @@
           <h2 id="json-modal-title">Blueprint JSON</h2>
           <button id="btn-close-json-modal" class="icon-btn">✕</button>
         </div>
-        <textarea id="json-textarea" spellcheck="false" rows="12" placeholder="Paste Unsolid machine blueprint JSON here..."></textarea>
+        <textarea id="json-textarea" spellcheck="false" rows="12" placeholder="Paste Unsolid JSON here..."></textarea>
+        <input id="json-file-input" type="file" accept=".json,application/json" class="hidden" />
         <div class="modal-footer">
+          <button id="btn-json-file" class="secondary-btn hidden">Open .json File</button>
           <button id="btn-json-copy" class="secondary-btn">Copy</button>
+          <button id="btn-json-download" class="sim-btn primary hidden">Download .json</button>
           <button id="btn-json-apply" class="sim-btn primary">Load Blueprint</button>
         </div>
       </div>

@@ -59,6 +59,39 @@ export const SHOWCASE_BLUEPRINTS = [
   },
 
   {
+    id: 'showcase-domino-and',
+    name: 'Dominoes-Only AND Gate',
+    description: 'True A ∧ B logic built purely from 132 standard dominoes — no AND gate, no Blocker, no Splitter! Uses symmetric domino forking and head-on backward-wave annihilation so only A=1 ∧ B=1 reaches OUT. Click Pushers A or B while paused to test all 4 cases!',
+    parts: [
+      // Inputs A (top) & B (right) + Output Bell OUT (bottom) — zero built-in logic gates!
+      makePart('pusher', 0.0, -11.5, 0, { props: { label: 'A', delay: 0.25, active: true } }),
+      makePart('pusher', 9.8, -0.84, -HALF_PI, { props: { label: 'B', delay: 0.25, active: true } }),
+      makePart('bell', -1.8, 10.0, 0, { props: { label: 'OUT', toneIndex: 3 } }),
+
+      // Stem from A -> Symmetric Pure-Domino Y-Fork at (0.0, -9.20)
+      ...dominoLine(0.0, -10.68, 0.0, -9.20),
+
+      // Right branch (A_fast): curves from (+0.28, -8.72, +19°) down into Junction 1 at (+5.0, -2.0)
+      ...dominoPath([[0.28, -8.72], [1.10, -6.34], [5.0, -6.34], [5.0, -2.0]], { filletRadius: 1.65 }),
+
+      // B enters Junction 1 at (+5.45, -1.74, -120°), launching a backward wave NORTH up A_fast when B=1!
+      ...dominoPath([[8.98, -0.84], [7.01, -0.84], [5.45, -1.74]], { filletRadius: 1.5 }),
+
+      // If B=0, A_fast continues past Junction 1 (+4.82, -1.53) -> enters Junction 2 at (-0.55, +4.76, -120°)
+      // launching a backward wave NORTH up A_slow to annihilate it before OUT!
+      ...dominoPath([[4.82, -1.53], [4.25, 0.0], [4.25, 5.66], [1.01, 5.66], [-0.55, 4.76]], { filletRadius: 1.6 }),
+
+      // Left branch (A_slow): outer delay loop from (-0.28, -8.72, -19°) -> Junction 2 (-1.0, +4.5)
+      ...dominoPath([[-0.28, -8.72], [-1.10, -6.34], [-10.5, -6.34], [-10.5, 1.5], [-1.0, 1.5], [-1.0, 4.5]], {
+        filletRadius: 1.8,
+      }),
+
+      // Output leg: if A=1 & B=1, Junction 2 stays intact and A_slow continues straight into OUT!
+      ...dominoPath([[-1.18, 4.97], [-1.80, 6.72], [-1.80, 9.38]], { filletRadius: 1.6 }),
+    ],
+  },
+
+  {
     id: 'showcase-half-adder',
     name: '1-Bit Domino Half-Adder',
     description: 'True binary addition (A + B → SUM, CARRY). Shift+Click Pushers A or B while paused to toggle 0/1!',

@@ -4,6 +4,7 @@ import { SHOWCASE_BLUEPRINTS } from '../campaign/blueprints.js';
 import { serializeBlueprint, deserializeBlueprint } from '../editor/Serializer.js';
 import { CIRCUIT_PARTS } from '../circuit/CircuitDefs.js';
 import { CIRCUIT_PRESETS, generateRandomCircuit } from '../circuit/circuitPresets.js';
+import { serializeCircuit, deserializeCircuit } from '../circuit/CircuitSerializer.js';
 import { compileCircuitToDominoes } from '../circuit/DominoCompiler.js';
 
 const STORAGE_KEY = 'unsolid_completed_levels_v1';
@@ -19,6 +20,7 @@ export class HUD {
     this.circuitEditor = circuitEditor;
 
     this.mode = 'campaign'; // 'campaign' | 'sandbox' | 'circuit'
+    this.jsonModalKind = 'blueprint'; // 'blueprint' | 'circuit'
     this.currentLevelIndex = 0;
     this.completedLevels = this._loadCompleted();
     this.toastTimer = null;
@@ -70,6 +72,8 @@ export class HUD {
       btnCircuitRandom: document.getElementById('btn-circuit-random'),
       btnCircuitFit: document.getElementById('btn-circuit-fit'),
       btnCircuitClear: document.getElementById('btn-circuit-clear'),
+      btnCircuitSaveJson: document.getElementById('btn-circuit-save-json'),
+      btnCircuitLoadJson: document.getElementById('btn-circuit-load-json'),
       speedGroup: document.querySelector('.speed-group'),
       metricEngine: document.getElementById('metric-engine'),
       btnPlay: document.getElementById('btn-play'),
@@ -133,8 +137,11 @@ export class HUD {
       jsonModal: document.getElementById('json-modal'),
       jsonModalTitle: document.getElementById('json-modal-title'),
       jsonTextarea: document.getElementById('json-textarea'),
+      jsonFileInput: document.getElementById('json-file-input'),
       btnCloseJsonModal: document.getElementById('btn-close-json-modal'),
+      btnJsonFile: document.getElementById('btn-json-file'),
       btnJsonCopy: document.getElementById('btn-json-copy'),
+      btnJsonDownload: document.getElementById('btn-json-download'),
       btnJsonApply: document.getElementById('btn-json-apply'),
 
       toast: document.getElementById('toast'),
@@ -178,6 +185,8 @@ export class HUD {
       this.showToast('Cleared 2D schematic canvas');
     });
     this.el.btnConvertDominoes.addEventListener('click', () => this._convertCircuitToDominoes());
+    this.el.btnCircuitSaveJson.addEventListener('click', () => this._openJsonModal('export', 'circuit'));
+    this.el.btnCircuitLoadJson.addEventListener('click', () => this._openJsonModal('import', 'circuit'));
 
     if (this.circuitEngine) {
       this.circuitEngine.onChange = () => {
@@ -301,25 +310,43 @@ export class HUD {
     this.el.btnJsonCopy.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(this.el.jsonTextarea.value);
-        this.showToast('Blueprint JSON copied!');
+        this.showToast(this.jsonModalKind === 'circuit' ? 'Circuit JSON copied!' : 'Blueprint JSON copied!');
       } catch {
         this.el.jsonTextarea.select();
         this.showToast('Selected JSON — press Ctrl+C to copy');
       }
     });
-    this.el.btnJsonApply.addEventListener('click', () => {
+    this.el.btnJsonDownload.addEventListener('click', () => {
+      const content = this.el.jsonTextarea.value;
+      if (!content.trim()) return;
+      const filename = this.jsonModalKind === 'circuit' ? 'unsolid-circuit.json' : 'unsolid-blueprint.json';
+      const blob = new Blob([content], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      this.showToast(`Saved ${filename}`);
+    });
+    this.el.btnJsonFile.addEventListener('click', () => {
+      this.el.jsonFileInput.value = '';
+      this.el.jsonFileInput.click();
+    });
+    this.el.jsonFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
       try {
-        const { name, parts } = deserializeBlueprint(this.el.jsonTextarea.value);
-        this.setMode('sandbox');
-        this.editor.clearHistory();
-        this.runner.setBlueprint(parts);
-        this.sceneManager.frameMachine(parts);
-        this.el.jsonModal.classList.add('hidden');
-        this.showToast(`Loaded "${name}" (${parts.length} parts)`);
+        const text = await file.text();
+        this.el.jsonTextarea.value = text;
+        this._applyJsonModal();
       } catch (err) {
-        this.showToast(err.message);
+        this.showToast(`Failed to read file: ${err.message}`);
       }
     });
+    this.el.btnJsonApply.addEventListener('click', () => this._applyJsonModal());
 
     // Callbacks from runner & editor
     this.runner.onMetricsChange = (m) => this._updateMetrics(m);
@@ -342,6 +369,7 @@ export class HUD {
           this.circuitEditor?.deleteSelected();
           break;
         case 'escape':
+          this.el.jsonModal.classList.add('hidden');
           this.circuitEditor?.setPlaceType(null);
           if (this.circuitEditor) {
             this.circuitEditor.selectedNodeId = null;
@@ -663,19 +691,62 @@ export class HUD {
     this.el.levelModal.classList.remove('hidden');
   }
 
-  _openJsonModal(mode) {
-    if (mode === 'export') {
-      this.el.jsonModalTitle.textContent = 'Export Machine Blueprint JSON';
-      this.el.jsonTextarea.value = serializeBlueprint(this.runner.getBlueprint(), {
-        name: 'Unsolid Contraption',
-      });
+  _openJsonModal(mode, kind = 'blueprint') {
+    this.jsonModalKind = kind;
+    const isCircuit = kind === 'circuit';
+    const isExport = mode === 'export';
+
+    if (isExport) {
+      this.el.jsonModalTitle.textContent = isCircuit
+        ? 'Save Logic Circuit JSON'
+        : 'Export Machine Blueprint JSON';
+      this.el.jsonTextarea.value = isCircuit
+        ? serializeCircuit(this.circuitEngine, { name: 'Unsolid Logic Circuit' })
+        : serializeBlueprint(this.runner.getBlueprint(), { name: 'Unsolid Contraption' });
       this.el.btnJsonApply.classList.add('hidden');
+      this.el.btnJsonFile.classList.add('hidden');
+      this.el.btnJsonCopy.classList.remove('hidden');
+      this.el.btnJsonDownload.classList.remove('hidden');
     } else {
-      this.el.jsonModalTitle.textContent = 'Import Machine Blueprint JSON';
+      this.el.jsonModalTitle.textContent = isCircuit
+        ? 'Load Logic Circuit JSON'
+        : 'Import Machine Blueprint JSON';
+      this.el.jsonTextarea.placeholder = isCircuit
+        ? 'Paste Unsolid 2D circuit JSON here, or click "Open .json File"...'
+        : 'Paste Unsolid machine blueprint JSON here, or click "Open .json File"...';
       this.el.jsonTextarea.value = '';
+      this.el.btnJsonApply.textContent = isCircuit ? 'Load Circuit' : 'Load Blueprint';
       this.el.btnJsonApply.classList.remove('hidden');
+      this.el.btnJsonFile.classList.remove('hidden');
+      this.el.btnJsonCopy.classList.add('hidden');
+      this.el.btnJsonDownload.classList.add('hidden');
     }
     this.el.jsonModal.classList.remove('hidden');
+  }
+
+  _applyJsonModal() {
+    try {
+      if (this.jsonModalKind === 'circuit') {
+        const data = deserializeCircuit(this.el.jsonTextarea.value);
+        this.setMode('circuit');
+        this.circuitEngine?.load(data);
+        this.circuitEditor?.setPlaceType(null);
+        this.circuitEditor?.fitView();
+        this._updateCircuitMetrics();
+        this.el.jsonModal.classList.add('hidden');
+        this.showToast(`Loaded "${data.name}" (${data.nodes.length} gates, ${data.wires.length} wires)`);
+      } else {
+        const { name, parts } = deserializeBlueprint(this.el.jsonTextarea.value);
+        this.setMode('sandbox', { silent: true, skipBlueprintUnlock: true });
+        this.editor.clearHistory();
+        this.runner.setBlueprint(parts);
+        this.sceneManager.frameMachine(parts);
+        this.el.jsonModal.classList.add('hidden');
+        this.showToast(`Loaded "${name}" (${parts.length} parts)`);
+      }
+    } catch (err) {
+      this.showToast(err.message);
+    }
   }
 
   _togglePlay() {
